@@ -1,0 +1,3207 @@
+-- language: Luau, file: kzm_winter_observatory.lua, target: Roblox Client (Delta Mobile / PC), runtime: Luau
+-- KZM | THE WINTER OBSERVATORY — Delta Mobile & PC Edition
+-- Zero external asset IDs • 100% pure GuiObjects • Empty tabs ready for your modules
+--
+-- Optional globals (set before running):
+--   getgenv().KZM_THEME      = "aurora" | "hearth" | "champagne" | "twilight"  (default: "aurora")
+--   getgenv().KZM_COMPACT    = true | false                                     (auto if nil)
+--   getgenv().KZM_FASTLOAD   = true                                             (skip shutter intro)
+--   getgenv().KZM_TOGGLE_KEY = Enum.KeyCode.RightShift                          (PC toggle key)
+--
+-- Public API returned (also stored in getgenv().KZM_NOEL and shared.KZM_NOEL):
+--   UI.tabs[name], UI.scrolls[name], UI.tabNames, UI.searchQuery, UI.onSearch
+--   UI.open(), UI.close(), UI.toggle(), UI.switchTab(name)
+--   UI.setSearch(query), UI.setTheme(name), UI.setSnow("off" | "gentle" | "blizzard" | bool)
+--   UI.setAurora(bool), UI.setSpin(bool), UI.shake()
+--   UI.notify(title, text, color, duration), UI.destroy()
+
+local Players          = game:GetService("Players")
+local RunService       = game:GetService("RunService")
+local TweenService     = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local GuiService       = game:GetService("GuiService")
+local Lighting         = game:GetService("Lighting")
+local Stats            = game:GetService("Stats")
+
+-- ── DELTA EXECUTOR SAFE ENV & GUI PARENT ─────────────────────
+local ENV = (function()
+    local ok, g = pcall(function()
+        return (typeof(getgenv) == "function" and getgenv()) or nil
+    end)
+    if ok and type(g) == "table" then return g end
+    if type(shared) == "table" then return shared end
+    return _G
+end)()
+
+local LocalPlayer = Players.LocalPlayer or Players.PlayerAdded:Wait()
+
+local function getPlayerGui()
+    local ok, pg = pcall(function() return LocalPlayer:WaitForChild("PlayerGui", 10) end)
+    return ok and pg or nil
+end
+
+local function collectRoots()
+    local roots, seen = {}, {}
+    local function add(inst)
+        if typeof(inst) == "Instance" and not seen[inst] then
+            seen[inst] = true
+            roots[#roots + 1] = inst
+        end
+    end
+    pcall(function()
+        if typeof(gethui) == "function" then add(gethui()) end
+    end)
+    pcall(function() add(game:GetService("CoreGui")) end)
+    add(getPlayerGui())
+    return roots
+end
+
+local GUI_NAMES = { KZM_Observatory = true, KZM_ObsIntro = true, KZM_Noel = true, KZM_NoelIntro = true }
+
+local function safeParentGui(gui)
+    if typeof(protectgui) == "function" then
+        pcall(protectgui, gui)
+    elseif type(syn) == "table" and typeof(syn.protect_gui) == "function" then
+        pcall(syn.protect_gui, gui)
+    end
+    for _, root in ipairs(collectRoots()) do
+        local ok = pcall(function() gui.Parent = root end)
+        if ok and gui.Parent == root then return root end
+    end
+    local pg = getPlayerGui()
+    if pg then gui.Parent = pg end
+    return pg
+end
+
+-- ── CLEAN TEARDOWN OF ANY PREVIOUS INSTANCE ──────────────────
+for _, tbl in ipairs({ ENV, (type(shared) == "table" and shared or nil) }) do
+    if tbl and type(tbl.KZM_NOEL) == "table" and type(tbl.KZM_NOEL.destroy) == "function" then
+        pcall(tbl.KZM_NOEL.destroy)
+    end
+end
+for _, root in ipairs(collectRoots()) do
+    pcall(function()
+        for _, g in ipairs(root:GetChildren()) do
+            if GUI_NAMES[g.Name] then g:Destroy() end
+        end
+    end)
+end
+pcall(function()
+    for _, o in ipairs(Lighting:GetChildren()) do
+        if o.Name == "KZM_ObsBlur" or o.Name == "KZM_NoelBlur" then o:Destroy() end
+    end
+end)
+
+local TOGGLE_KEY = (typeof(ENV.KZM_TOGGLE_KEY) == "EnumItem" and ENV.KZM_TOGGLE_KEY) or Enum.KeyCode.RightShift
+local TAU = math.pi * 2
+local IS_TOUCH_ONLY = UserInputService.TouchEnabled and not UserInputService.MouseEnabled
+
+-- ── LIVE MULTI-THEME ENGINE ──────────────────────────────────
+local THEME_ORDER = { "aurora", "hearth", "champagne", "twilight" }
+local THEMES = (function()
+    local r = Color3.fromRGB
+    return {
+        aurora = {
+            label    = "AURORA",
+            base     = r(7, 13, 21),
+            glass    = r(12, 22, 34),
+            elevated = r(19, 34, 50),
+            skyTop   = r(4, 9, 18),
+            skyBot   = r(12, 30, 38),
+            forest1  = r(6, 17, 22),
+            forest2  = r(10, 27, 32),
+            forest3  = r(15, 38, 42),
+            auroraA  = r(46, 226, 174),
+            auroraB  = r(72, 186, 255),
+            auroraC  = r(156, 118, 255),
+            accent   = r(68, 224, 182),
+            accent2  = r(244, 92, 114),
+            gold     = r(240, 204, 128),
+            goldHi   = r(255, 238, 194),
+            ice      = r(194, 236, 255),
+            snow     = r(244, 250, 255),
+            text     = r(242, 246, 250),
+            dim      = r(148, 168, 186),
+            stroke   = r(74, 114, 128),
+            ink      = r(8, 14, 20),
+            white    = r(255, 255, 255),
+        },
+        hearth = {
+            label    = "HEARTH",
+            base     = r(11, 16, 13),
+            glass    = r(18, 26, 21),
+            elevated = r(27, 39, 32),
+            skyTop   = r(7, 12, 10),
+            skyBot   = r(24, 20, 16),
+            forest1  = r(8, 16, 12),
+            forest2  = r(13, 25, 19),
+            forest3  = r(20, 37, 27),
+            auroraA  = r(52, 196, 128),
+            auroraB  = r(246, 176, 86),
+            auroraC  = r(228, 66, 84),
+            accent   = r(232, 68, 86),
+            accent2  = r(56, 194, 128),
+            gold     = r(246, 200, 108),
+            goldHi   = r(255, 235, 184),
+            ice      = r(255, 224, 194),
+            snow     = r(255, 249, 240),
+            text     = r(248, 242, 232),
+            dim      = r(166, 164, 152),
+            stroke   = r(104, 102, 80),
+            ink      = r(14, 12, 10),
+            white    = r(255, 255, 255),
+        },
+        champagne = {
+            label    = "CHAMPAGNE",
+            base     = r(13, 10, 13),
+            glass    = r(22, 17, 21),
+            elevated = r(34, 26, 32),
+            skyTop   = r(9, 7, 11),
+            skyBot   = r(30, 20, 24),
+            forest1  = r(15, 11, 14),
+            forest2  = r(24, 17, 21),
+            forest3  = r(36, 25, 30),
+            auroraA  = r(238, 186, 146),
+            auroraB  = r(216, 222, 240),
+            auroraC  = r(192, 74, 96),
+            accent   = r(236, 184, 142),
+            accent2  = r(198, 64, 88),
+            gold     = r(244, 214, 164),
+            goldHi   = r(255, 244, 222),
+            ice      = r(234, 232, 242),
+            snow     = r(255, 248, 242),
+            text     = r(250, 242, 238),
+            dim      = r(174, 156, 162),
+            stroke   = r(118, 92, 98),
+            ink      = r(18, 12, 15),
+            white    = r(255, 255, 255),
+        },
+        twilight = {
+            label    = "TWILIGHT",
+            base     = r(8, 9, 20),
+            glass    = r(14, 16, 34),
+            elevated = r(22, 25, 50),
+            skyTop   = r(5, 6, 16),
+            skyBot   = r(22, 18, 46),
+            forest1  = r(8, 10, 24),
+            forest2  = r(13, 17, 38),
+            forest3  = r(20, 26, 54),
+            auroraA  = r(154, 122, 255),
+            auroraB  = r(96, 204, 255),
+            auroraC  = r(255, 118, 168),
+            accent   = r(158, 128, 255),
+            accent2  = r(255, 118, 168),
+            gold     = r(238, 208, 142),
+            goldHi   = r(255, 240, 204),
+            ice      = r(208, 232, 255),
+            snow     = r(244, 246, 255),
+            text     = r(242, 242, 252),
+            dim      = r(156, 158, 188),
+            stroke   = r(88, 86, 134),
+            ink      = r(10, 10, 22),
+            white    = r(255, 255, 255),
+        },
+    }
+end)()
+
+local startTheme = tostring(ENV.KZM_THEME or "aurora"):lower()
+if not THEMES[startTheme] then startTheme = "aurora" end
+
+local UI = {
+    t           = 0,
+    alive       = true,
+    themeName   = startTheme,
+    theme       = THEMES[startTheme],
+    snowMode    = "gentle", -- "off" | "gentle" | "blizzard"
+    auroraOn    = true,
+    spinOn      = true,
+    searchQuery = "",
+    onSearch    = nil,
+    tabNames    = { "Main", "Combat", "Auto", "Target", "Extra", "Fun", "CH", "Configs" },
+    tabs        = {},
+    scrolls     = {},
+    tasks       = {},
+    conns       = {},
+}
+ENV.KZM_NOEL = UI
+if type(shared) == "table" then pcall(function() shared.KZM_NOEL = UI end) end
+
+local themeListeners = {}
+local function bindTheme(fn)
+    themeListeners[#themeListeners + 1] = fn
+    pcall(fn, UI.theme, UI.themeName, true)
+end
+
+local screenGui, introDone, introWaiters = nil, false, {}
+local releaseIntro, afterIntro
+local COMPACT = false
+do
+    local cam = workspace.CurrentCamera
+    local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+    if vp.X < 1000 or UserInputService.TouchEnabled then
+        COMPACT = true
+    end
+    if ENV.KZM_COMPACT ~= nil then
+        COMPACT = ENV.KZM_COMPACT and true or false
+    end
+end
+
+-- ── UI PRIMITIVE HELPERS ─────────────────────────────────────
+local function tween(obj, dur, props, style, dir)
+    if not obj or not obj.Parent then return nil end
+    local tw = TweenService:Create(
+        obj,
+        TweenInfo.new(dur, style or Enum.EasingStyle.Quint, dir or Enum.EasingDirection.Out),
+        props
+    )
+    tw:Play()
+    return tw
+end
+UI.tween = tween
+
+local function track(conn)
+    if conn then UI.conns[#UI.conns + 1] = conn end
+    return conn
+end
+
+local function new(class, props, parent)
+    local o = Instance.new(class)
+    if props then
+        for k, v in pairs(props) do o[k] = v end
+    end
+    if parent then o.Parent = parent end
+    return o
+end
+
+local function corner(p, r) return new("UICorner", { CornerRadius = UDim.new(0, r or 10) }, p) end
+local function round(p) return new("UICorner", { CornerRadius = UDim.new(1, 0) }, p) end
+local function stroke(p, col, thick, tr)
+    return new("UIStroke", {
+        Color = col or UI.theme.stroke,
+        Thickness = thick or 1,
+        Transparency = tr or 0,
+        ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+    }, p)
+end
+
+-- Mathematically exact endpoint-to-endpoint bar connector
+local function connectBar(parent, x1, y1, x2, y2, thick, col, tr, z)
+    local dx, dy = x2 - x1, y2 - y1
+    local len = math.sqrt(dx * dx + dy * dy)
+    local f = new("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.fromOffset((x1 + x2) * 0.5, (y1 + y2) * 0.5),
+        Size = UDim2.fromOffset(math.max(1, len), thick or 2),
+        Rotation = math.deg(math.atan2(dy, dx)),
+        BackgroundColor3 = col,
+        BackgroundTransparency = tr or 0,
+        BorderSizePixel = 0,
+        Active = false,
+        ZIndex = z or 6,
+    }, parent)
+    round(f)
+    return f
+end
+
+-- Smooth radial halo (10 low-alpha concentric discs — eliminates hard ring banding)
+local function makeGlow(parent, color, diameter, totalAlpha, z)
+    local h = new("Frame", {
+        Name = "Halo",
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.fromScale(0.5, 0.5),
+        Size = UDim2.fromOffset(diameter, diameter),
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        Active = false,
+        ZIndex = z or 1,
+    }, parent)
+    local rings = {}
+    local count = 10
+    local stepAlpha = math.clamp((totalAlpha or 0.14) / count * 1.25, 0.008, 0.032)
+    for i = 1, count do
+        local frac = (i - 1) / (count - 1)
+        local sz = 1 - frac * 0.80
+        local f = new("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromScale(0.5, 0.5),
+            Size = UDim2.fromScale(sz, sz),
+            BackgroundColor3 = color,
+            BackgroundTransparency = 1 - stepAlpha,
+            BorderSizePixel = 0,
+            Active = false,
+            ZIndex = z or 1,
+        }, h)
+        round(f)
+        rings[i] = f
+    end
+    return h, rings
+end
+
+local function recolorGlow(rings, col)
+    for _, f in ipairs(rings) do f.BackgroundColor3 = col end
+end
+
+-- Precision 8-point Polaris diffraction star
+local function makePolaris(parent, size, color, z)
+    local root = new("Frame", {
+        Name = "Polaris",
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.fromScale(0.5, 0.5),
+        Size = UDim2.fromOffset(size, size),
+        BackgroundTransparency = 1,
+        Active = false,
+        ZIndex = z or 5,
+    }, parent)
+    local bars = {}
+    local thin = math.max(1, math.floor(size * 0.085))
+    for _, spec in ipairs({ { 0, 1.0, thin }, { 90, 1.0, thin }, { 45, 0.56, math.max(1, thin - 0.5) }, { -45, 0.56, math.max(1, thin - 0.5) } }) do
+        local b = new("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromScale(0.5, 0.5),
+            Size = UDim2.fromOffset(math.max(2, math.floor(size * spec[2])), spec[3]),
+            Rotation = spec[1],
+            BackgroundColor3 = color or UI.theme.goldHi,
+            BorderSizePixel = 0,
+            Active = false,
+            ZIndex = z or 5,
+        }, root)
+        round(b)
+        bars[#bars + 1] = b
+    end
+    local coreSz = math.max(3, math.floor(size * 0.24))
+    local core = new("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.fromScale(0.5, 0.5),
+        Size = UDim2.fromOffset(coreSz, coreSz),
+        Rotation = 45,
+        BackgroundColor3 = Color3.new(1, 1, 1),
+        BorderSizePixel = 0,
+        Active = false,
+        ZIndex = (z or 5) + 1,
+    }, root)
+    return root, bars, core
+end
+
+-- Crisp 6-branch geometric snowflake
+local function makeSnowflake(parent, size, color, z, trans)
+    local root = new("Frame", {
+        Name = "Flake",
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.fromScale(0.5, 0.5),
+        Size = UDim2.fromOffset(size, size),
+        BackgroundTransparency = 1,
+        Active = false,
+        ZIndex = z or 4,
+    }, parent)
+    local thick = math.max(1, size * 0.08)
+    for i = 0, 2 do
+        local beam = new("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromScale(0.5, 0.5),
+            Size = UDim2.fromOffset(size, thick),
+            Rotation = i * 60,
+            BackgroundColor3 = color or UI.theme.snow,
+            BackgroundTransparency = trans or 0,
+            BorderSizePixel = 0,
+            Active = false,
+            ZIndex = z or 4,
+        }, root)
+        round(beam)
+        if size >= 18 then
+            local twigLen = math.max(3, size * 0.25)
+            for _, side in ipairs({ -1, 1 }) do
+                for _, tilt in ipairs({ -42, 42 }) do
+                    local tw = new("Frame", {
+                        AnchorPoint = Vector2.new(0.5, 0.5),
+                        Position = UDim2.new(0.5, side * size * 0.28, 0.5, 0),
+                        Size = UDim2.fromOffset(twigLen, math.max(1, thick * 0.72)),
+                        Rotation = tilt,
+                        BackgroundColor3 = color or UI.theme.snow,
+                        BackgroundTransparency = trans or 0,
+                        BorderSizePixel = 0,
+                        Active = false,
+                        ZIndex = z or 4,
+                    }, beam)
+                    round(tw)
+                end
+            end
+        end
+    end
+    return root
+end
+
+-- Procedural magnifying glass icon (zero Unicode dependency on Android/iOS)
+local function makeSearchIcon(parent, size, col, z)
+    local root = new("Frame", {
+        Name = "SearchIcon",
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.fromScale(0.5, 0.5),
+        Size = UDim2.fromOffset(size, size),
+        BackgroundTransparency = 1,
+        Active = false,
+        ZIndex = z or 15,
+    }, parent)
+    local ring = new("Frame", {
+        Position = UDim2.fromOffset(0, 0),
+        Size = UDim2.fromOffset(math.floor(size * 0.72), math.floor(size * 0.72)),
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        Active = false,
+        ZIndex = z or 15,
+    }, root)
+    round(ring)
+    local rs = stroke(ring, col, 1.6, 0.08)
+    local handle = connectBar(
+        root,
+        size * 0.58, size * 0.58,
+        size * 0.96, size * 0.96,
+        1.7, col, 0.08, z or 15
+    )
+    return root, rs, handle
+end
+
+-- Sculpted slouchy Santa Claus hat perched above "KZM"
+local function makeSantaHat(parent, scale, z)
+    local root = new("Frame", {
+        Name = "SantaHat",
+        AnchorPoint = Vector2.new(0.5, 1),
+        Size = UDim2.fromOffset(38, 28),
+        Rotation = -11,
+        BackgroundTransparency = 1,
+        Active = false,
+        ZIndex = z or 16,
+    }, parent)
+    new("UIScale", { Scale = scale or 1 }, root)
+
+    local redHi = Color3.fromRGB(232, 42, 58)
+    local redLo = Color3.fromRGB(156, 18, 32)
+    local fur   = Color3.fromRGB(252, 248, 244)
+    local furSh = Color3.fromRGB(210, 214, 224)
+
+    -- Soft contact shadow beneath the fur brim
+    local shadow = new("Frame", {
+        Position = UDim2.fromOffset(3, 22),
+        Size = UDim2.fromOffset(25, 6),
+        BackgroundColor3 = Color3.new(0, 0, 0),
+        BackgroundTransparency = 0.65,
+        BorderSizePixel = 0,
+        Active = false,
+        ZIndex = z,
+    }, root)
+    round(shadow)
+
+    local function redPart(x, y, w, h, rot, cr, zz)
+        local p = new("Frame", {
+            Position = UDim2.fromOffset(x, y),
+            Size = UDim2.fromOffset(w, h),
+            Rotation = rot or 0,
+            BackgroundColor3 = redHi,
+            BorderSizePixel = 0,
+            Active = false,
+            ZIndex = zz or (z + 1),
+        }, root)
+        corner(p, cr or 6)
+        new("UIGradient", {
+            Rotation = 90,
+            Color = ColorSequence.new({
+                ColorSequenceKeypoint.new(0, redHi),
+                ColorSequenceKeypoint.new(1, redLo),
+            }),
+        }, p)
+        return p
+    end
+
+    -- Drooping tail + curved mid cone + full lower crown
+    redPart(21, 5, 13, 8, 56, 4, z + 1)
+    redPart(10, 3, 16, 12, 22, 6, z + 2)
+    redPart(5, 9, 21, 14, -4, 9, z + 3)
+
+    -- Soft velvet sheen highlight along the upper-left curve
+    local sheen = new("Frame", {
+        Position = UDim2.fromOffset(8, 10),
+        Size = UDim2.fromOffset(9, 2.6),
+        Rotation = -30,
+        BackgroundColor3 = Color3.fromRGB(255, 198, 206),
+        BackgroundTransparency = 0.58,
+        BorderSizePixel = 0,
+        Active = false,
+        ZIndex = z + 4,
+    }, root)
+    round(sheen)
+
+    -- Fluffy 5-puff scalloped white fur brim
+    local puffs = {
+        { 1.5, 18.5, 8.5 },
+        { 6.5, 17.8, 9.0 },
+        { 12.0, 17.5, 9.2 },
+        { 17.5, 17.8, 9.0 },
+        { 22.0, 18.6, 8.2 },
+    }
+    for _, pf in ipairs(puffs) do
+        local base = new("Frame", {
+            Position = UDim2.fromOffset(pf[1], pf[2] + 0.8),
+            Size = UDim2.fromOffset(pf[3], pf[3] * 0.82),
+            BackgroundColor3 = furSh,
+            BorderSizePixel = 0,
+            Active = false,
+            ZIndex = z + 4,
+        }, root)
+        round(base)
+        local top = new("Frame", {
+            Position = UDim2.fromOffset(pf[1], pf[2]),
+            Size = UDim2.fromOffset(pf[3], pf[3] * 0.78),
+            BackgroundColor3 = fur,
+            BorderSizePixel = 0,
+            Active = false,
+            ZIndex = z + 5,
+        }, root)
+        round(top)
+    end
+
+    -- Fluffy drooping pom-pom at tip
+    local pomSh = new("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.fromOffset(33, 14.5),
+        Size = UDim2.fromOffset(9.5, 9.5),
+        BackgroundColor3 = furSh,
+        BorderSizePixel = 0,
+        Active = false,
+        ZIndex = z + 5,
+    }, root)
+    round(pomSh)
+    local pom = new("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.fromOffset(32.8, 13.7),
+        Size = UDim2.fromOffset(9.0, 9.0),
+        BackgroundColor3 = fur,
+        BorderSizePixel = 0,
+        Active = false,
+        ZIndex = z + 6,
+    }, root)
+    round(pom)
+    local pomHi = new("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.fromOffset(31.2, 12.0),
+        Size = UDim2.fromOffset(3.2, 3.2),
+        BackgroundColor3 = Color3.new(1, 1, 1),
+        BackgroundTransparency = 0.25,
+        BorderSizePixel = 0,
+        Active = false,
+        ZIndex = z + 7,
+    }, root)
+    round(pomHi)
+
+    return root
+end
+
+-- Sculpted crimson-and-gold Santa sleigh + Santa + 2 animated leaping reindeer (144x38 rig)
+local function makeSleighRig(parent, scale, z)
+    local root = new("Frame", {
+        Name = "SantaSleigh",
+        AnchorPoint = Vector2.new(0, 0.5),
+        Position = UDim2.fromOffset(-180, 42),
+        Size = UDim2.fromOffset(144, 38),
+        BackgroundTransparency = 1,
+        Active = false,
+        ZIndex = z or 6,
+    }, parent)
+    new("UIScale", { Scale = scale or 1 }, root)
+
+    local goldParts, deerParts = {}, {}
+    local deerCol = Color3.fromRGB(224, 188, 138)
+    local deerDark = Color3.fromRGB(168, 128, 86)
+    local sleighRed = Color3.fromRGB(214, 38, 56)
+    local sleighRedLo = Color3.fromRGB(122, 16, 28)
+
+    local function gBar(x1, y1, x2, y2, th, tr, zz)
+        local b = connectBar(root, x1, y1, x2, y2, th, UI.theme.goldHi, tr or 0, zz or z)
+        goldParts[#goldParts + 1] = b
+        return b
+    end
+
+    -- 1. Curved golden sleigh runner + scrolled front curl + struts
+    gBar(5, 30, 8, 32.5, 2.2, 0.02, z + 1)
+    gBar(8, 32.5, 45, 32.5, 2.4, 0.02, z + 1)
+    gBar(45, 32.5, 51, 29, 2.2, 0.02, z + 1)
+    gBar(51, 29, 54.5, 23, 2.0, 0.02, z + 1)
+    gBar(54.5, 23, 52.5, 19.5, 1.8, 0.02, z + 1)
+    local curlDot = new("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(51.8, 19.5), Size = UDim2.fromOffset(3.5, 3.5), BackgroundColor3 = UI.theme.goldHi, BorderSizePixel = 0, Active = false, ZIndex = z + 2 }, root)
+    round(curlDot); goldParts[#goldParts + 1] = curlDot
+    gBar(16, 25, 18, 32, 1.9, 0.05, z)
+    gBar(39, 25, 37, 32, 1.9, 0.05, z)
+
+    -- 2. Stacked gifts tucked behind Santa
+    local g1 = new("Frame", { Position = UDim2.fromOffset(14, 13.5), Size = UDim2.fromOffset(7, 6.5), Rotation = -8, BackgroundColor3 = Color3.fromRGB(58, 212, 158), BorderSizePixel = 0, Active = false, ZIndex = z + 1 }, root)
+    corner(g1, 1.5); new("Frame", { AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.fromScale(0.5, 0), Size = UDim2.new(0, 1.4, 1, 0), BackgroundColor3 = UI.theme.goldHi, BorderSizePixel = 0, Active = false, ZIndex = z + 2 }, g1)
+    local g2 = new("Frame", { Position = UDim2.fromOffset(19.5, 11.5), Size = UDim2.fromOffset(6.5, 8), Rotation = 6, BackgroundColor3 = Color3.fromRGB(244, 204, 116), BorderSizePixel = 0, Active = false, ZIndex = z + 1 }, root)
+    corner(g2, 1.5); new("Frame", { AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.fromScale(0.5, 0), Size = UDim2.new(0, 1.4, 1, 0), BackgroundColor3 = sleighRed, BorderSizePixel = 0, Active = false, ZIndex = z + 2 }, g2)
+
+    -- 3. Cozy Santa silhouette with crimson coat, white collar, face & hat
+    local coat = new("Frame", { Position = UDim2.fromOffset(25.5, 12.5), Size = UDim2.fromOffset(10.5, 9), BackgroundColor3 = sleighRed, BorderSizePixel = 0, Active = false, ZIndex = z + 2 }, root)
+    round(coat)
+    local beard = new("Frame", { Position = UDim2.fromOffset(29.5, 11), Size = UDim2.fromOffset(6.2, 4.4), BackgroundColor3 = Color3.fromRGB(255, 250, 245), BorderSizePixel = 0, Active = false, ZIndex = z + 3 }, root)
+    round(beard)
+    local face = new("Frame", { Position = UDim2.fromOffset(30.2, 8.2), Size = UDim2.fromOffset(5, 4.6), BackgroundColor3 = Color3.fromRGB(255, 214, 188), BorderSizePixel = 0, Active = false, ZIndex = z + 2 }, root)
+    round(face)
+    local sHat = new("Frame", { Position = UDim2.fromOffset(27.5, 5.2), Size = UDim2.fromOffset(7.5, 4.2), Rotation = -22, BackgroundColor3 = sleighRed, BorderSizePixel = 0, Active = false, ZIndex = z + 3 }, root)
+    round(sHat)
+    local sBrim = new("Frame", { Position = UDim2.fromOffset(29.4, 7.6), Size = UDim2.fromOffset(6.2, 1.8), BackgroundColor3 = Color3.fromRGB(255, 250, 245), BorderSizePixel = 0, Active = false, ZIndex = z + 4 }, root)
+    round(sBrim)
+    local sPom = new("Frame", { Position = UDim2.fromOffset(25.8, 5.2), Size = UDim2.fromOffset(2.8, 2.8), BackgroundColor3 = Color3.fromRGB(255, 250, 245), BorderSizePixel = 0, Active = false, ZIndex = z + 4 }, root)
+    round(sPom)
+
+    -- 4. Sculpted crimson sleigh body with gold trim & prow lantern
+    local back = new("Frame", { Position = UDim2.fromOffset(7, 13.5), Size = UDim2.fromOffset(11.5, 13.5), Rotation = -16, BackgroundColor3 = sleighRed, BorderSizePixel = 0, Active = false, ZIndex = z + 3 }, root)
+    corner(back, 5)
+    local bSt = stroke(back, UI.theme.goldHi, 1.1, 0.25); goldParts[#goldParts + 1] = bSt
+    local hull = new("Frame", { Position = UDim2.fromOffset(10, 18.5), Size = UDim2.fromOffset(35, 9), BackgroundColor3 = sleighRed, BorderSizePixel = 0, Active = false, ZIndex = z + 3 }, root)
+    corner(hull, 5)
+    new("UIGradient", { Rotation = 90, Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, sleighRed), ColorSequenceKeypoint.new(1, sleighRedLo) }) }, hull)
+    local hSt = stroke(hull, UI.theme.goldHi, 1.1, 0.22); goldParts[#goldParts + 1] = hSt
+    local prow = new("Frame", { Position = UDim2.fromOffset(38.5, 15.5), Size = UDim2.fromOffset(10, 10), Rotation = 26, BackgroundColor3 = sleighRed, BorderSizePixel = 0, Active = false, ZIndex = z + 3 }, root)
+    corner(prow, 4)
+    local pSt = stroke(prow, UI.theme.goldHi, 1.1, 0.22); goldParts[#goldParts + 1] = pSt
+    -- Crisp upper gold rail ribbon
+    gBar(11, 18.8, 43, 18.8, 1.8, 0.05, z + 4)
+
+    -- Warm brass lantern glowing softly on the front prow
+    local lantHalo, _ = makeGlow(root, Color3.fromRGB(255, 224, 130), 22, 0.34, z + 1)
+    lantHalo.Position = UDim2.fromOffset(47.5, 14.5)
+    local lant = new("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(47.5, 14.5), Size = UDim2.fromOffset(4.2, 4.2), BackgroundColor3 = Color3.fromRGB(255, 240, 186), BorderSizePixel = 0, Active = false, ZIndex = z + 5 }, root)
+    round(lant)
+
+    -- 5. Continuous golden sweeping reins (prow -> Deer 1 collar -> Lead Deer collar)
+    gBar(47, 16.5, 65, 18.2, 1.0, 0.22, z + 2)
+    gBar(65, 18.2, 82.5, 13.5, 1.0, 0.22, z + 2)
+    gBar(84, 13.5, 101, 15.6, 1.0, 0.22, z + 2)
+    gBar(101, 15.6, 118.5, 12.2, 1.0, 0.22, z + 2)
+
+    -- 6. Two connected galloping reindeer builder
+    local legSets = {}
+    local rudolphNose, rudolphHalo
+    local function buildDeer(ox, oy, isLead)
+        local dRoot = new("Frame", {
+            Position = UDim2.fromOffset(ox, oy),
+            Size = UDim2.fromOffset(32, 26),
+            BackgroundTransparency = 1,
+            Active = false,
+            ZIndex = z + 2,
+        }, root)
+
+        local function dOval(x, y, w, h, rot, col, zz)
+            local f = new("Frame", { Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, h), Rotation = rot or 0, BackgroundColor3 = col or deerCol, BorderSizePixel = 0, Active = false, ZIndex = zz or (z + 2) }, dRoot)
+            round(f)
+            deerParts[#deerParts + 1] = f
+            return f
+        end
+
+        -- Animated legs pivoted at hip & chest
+        local function makeLeg(px, py, len, rot0)
+            local piv = new("Frame", { AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.fromOffset(px, py), Size = UDim2.fromOffset(3, len), Rotation = rot0, BackgroundTransparency = 1, Active = false, ZIndex = z + 1 }, dRoot)
+            local seg = new("Frame", { AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.fromScale(0.5, 0), Size = UDim2.fromOffset(2.1, len), BackgroundColor3 = deerDark, BorderSizePixel = 0, Active = false, ZIndex = z + 1 }, piv)
+            round(seg)
+            local hoof = new("Frame", { AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.fromScale(0.5, 1), Size = UDim2.fromOffset(2.6, 2.0), BackgroundColor3 = UI.theme.goldHi, BorderSizePixel = 0, Active = false, ZIndex = z + 1 }, piv)
+            round(hoof); goldParts[#goldParts + 1] = hoof
+            return { piv = piv, base = rot0 }
+        end
+        local lF1 = makeLeg(16.5, 14.5, 9.5, -52)
+        local lF2 = makeLeg(14.5, 15.0, 9.0, -28)
+        local lB1 = makeLeg(4.2, 15.2, 9.5, 48)
+        local lB2 = makeLeg(6.4, 15.5, 8.8, 28)
+        legSets[#legSets + 1] = { lF1, lF2, lB1, lB2, phase = isLead and 0 or 1.35 }
+
+        -- Tail, hindquarter, torso, shoulder, arched neck, head & ear
+        dOval(0.5, 11.2, 4.2, 2.4, -36, deerCol, z + 2)
+        dOval(2.4, 10.6, 7.6, 7.2, 0, deerCol, z + 2)
+        dOval(5.0, 10.4, 14.2, 6.8, -8, deerCol, z + 2)
+        dOval(13.0, 9.2, 7.4, 7.0, 0, deerCol, z + 2)
+        dOval(15.2, 3.8, 5.2, 9.5, 24, deerCol, z + 2)
+        dOval(17.8, 2.6, 8.4, 4.5, 6, deerCol, z + 3)
+        dOval(16.6, 1.4, 3.8, 2.0, -48, deerCol, z + 3)
+
+        -- Crimson harness collar + tiny gold bell
+        local collar = connectBar(dRoot, 14.6, 10.2, 19.8, 12.2, 2.2, sleighRed, 0, z + 4)
+        local bell = new("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(18.5, 12.6), Size = UDim2.fromOffset(2.5, 2.5), BackgroundColor3 = UI.theme.goldHi, BorderSizePixel = 0, Active = false, ZIndex = z + 5 }, dRoot)
+        round(bell); goldParts[#goldParts + 1] = bell
+
+        -- Delicate branched antlers attached directly to top of skull
+        local function ant(x1, y1, x2, y2, th)
+            local b = connectBar(dRoot, x1, y1, x2, y2, th or 1.1, UI.theme.goldHi, 0.08, z + 2)
+            goldParts[#goldParts + 1] = b
+        end
+        ant(19.6, 3.2, 16.5, -2.5, 1.2)
+        ant(18.0, 0.4, 19.5, -2.2, 0.95)
+        ant(20.6, 3.0, 20.5, -2.2, 1.15)
+        ant(20.6, 0.0, 23.0, -1.8, 0.9)
+
+        -- Radiant Rudolph ruby nose with soft halo on the lead deer
+        if isLead then
+            local nh, _ = makeGlow(dRoot, Color3.fromRGB(255, 58, 86), 18, 0.52, z + 4)
+            nh.Position = UDim2.fromOffset(26.4, 4.8)
+            rudolphHalo = nh
+            rudolphNose = new("Frame", {
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.fromOffset(26.4, 4.8),
+                Size = UDim2.fromOffset(3.6, 3.6),
+                BackgroundColor3 = Color3.fromRGB(255, 68, 92),
+                BorderSizePixel = 0,
+                Active = false,
+                ZIndex = z + 6,
+            }, dRoot)
+            round(rudolphNose)
+        end
+        return collar
+    end
+
+    buildDeer(66, 3, false)
+    buildDeer(102, 1.5, true)
+
+    local function updateAnim(t)
+        for _, ls in ipairs(legSets) do
+            local ph = t * 5.2 + ls.phase
+            ls[1].piv.Rotation = ls[1].base + math.sin(ph) * 18
+            ls[2].piv.Rotation = ls[2].base + math.sin(ph + 0.9) * 16
+            ls[3].piv.Rotation = ls[3].base - math.sin(ph) * 18
+            ls[4].piv.Rotation = ls[4].base - math.sin(ph + 0.9) * 16
+        end
+        if rudolphNose then
+            local pulse = 0.5 + 0.5 * math.sin(t * 7.5)
+            rudolphNose.BackgroundTransparency = 0.02 + pulse * 0.25
+        end
+    end
+
+    local function recolor(T)
+        for _, p in ipairs(goldParts) do
+            if p:IsA("UIStroke") then p.Color = T.goldHi else p.BackgroundColor3 = T.goldHi end
+        end
+    end
+
+    return root, updateAnim, recolor
+end
+
+-- Crisp procedural miniature vector glyph icons for the 8 dock tabs
+local function makeDockIcon(parent, tabName, col, z)
+    local box = new("Frame", {
+        Name = "Glyph",
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.fromScale(0.5, 0.5),
+        Size = UDim2.fromOffset(20, 20),
+        BackgroundTransparency = 1,
+        Active = false,
+        ZIndex = z or 10,
+    }, parent)
+    local colored = {}
+    local function addBar(w, h, px, py, rot, rounded, isStrokeOnly, thk)
+        local f = new("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromScale(px or 0.5, py or 0.5),
+            Size = UDim2.fromOffset(w, h),
+            Rotation = rot or 0,
+            BackgroundColor3 = col,
+            BackgroundTransparency = isStrokeOnly and 1 or 0,
+            BorderSizePixel = 0,
+            Active = false,
+            ZIndex = z or 10,
+        }, box)
+        if rounded then round(f) else corner(f, 1) end
+        if isStrokeOnly then
+            local st = stroke(f, col, thk or 1.6, 0)
+            colored[#colored + 1] = { st = st }
+        else
+            colored[#colored + 1] = { f = f }
+        end
+        return f
+    end
+
+    if tabName == "Main" then
+        addBar(16, 2.2, 0.5, 0.5, 0, true)
+        addBar(16, 2.2, 0.5, 0.5, 90, true)
+        addBar(10, 1.8, 0.5, 0.5, 45, true)
+        addBar(10, 1.8, 0.5, 0.5, -45, true)
+        addBar(4.5, 4.5, 0.5, 0.5, 45, false)
+    elseif tabName == "Combat" then
+        addBar(17, 2.1, 0.5, 0.5, 45, true)
+        addBar(17, 2.1, 0.5, 0.5, -45, true)
+        addBar(5.5, 5.5, 0.5, 0.5, 45, false, true, 1.5)
+    elseif tabName == "Auto" then
+        addBar(15, 15, 0.5, 0.5, 0, true, true, 1.4)
+        addBar(8.5, 8.5, 0.5, 0.5, 0, true, true, 1.4)
+        addBar(3.6, 3.6, 0.85, 0.30, 0, true)
+    elseif tabName == "Target" then
+        addBar(12, 12, 0.5, 0.5, 0, true, true, 1.5)
+        addBar(4, 1.6, 0.14, 0.5, 0, true)
+        addBar(4, 1.6, 0.86, 0.5, 0, true)
+        addBar(1.6, 4, 0.5, 0.14, 0, true)
+        addBar(1.6, 4, 0.5, 0.86, 0, true)
+        addBar(3.2, 3.2, 0.5, 0.5, 0, true)
+    elseif tabName == "Extra" then
+        local body = addBar(13, 11, 0.5, 0.60, 0, false, true, 1.5)
+        corner(body, 2)
+        addBar(1.8, 10, 0.5, 0.60, 0, false)
+        addBar(12, 1.8, 0.5, 0.58, 0, false)
+        addBar(4.8, 3.2, 0.37, 0.25, -24, true, true, 1.3)
+        addBar(4.8, 3.2, 0.63, 0.25, 24, true, true, 1.3)
+    elseif tabName == "Fun" then
+        addBar(15, 1.8, 0.5, 0.5, 0, true)
+        addBar(15, 1.8, 0.5, 0.5, 60, true)
+        addBar(15, 1.8, 0.5, 0.5, 120, true)
+        addBar(4.2, 4.2, 0.5, 0.5, 45, false)
+    elseif tabName == "CH" then
+        addBar(14, 2.2, 0.5, 0.72, 0, true)
+        addBar(2.1, 7.5, 0.22, 0.52, -10, true)
+        addBar(2.1, 9.5, 0.50, 0.45, 0, true)
+        addBar(2.1, 7.5, 0.78, 0.52, 10, true)
+        addBar(3.0, 3.0, 0.50, 0.18, 45, false)
+    elseif tabName == "Configs" then
+        local s1 = addBar(11, 11, 0.5, 0.5, 0, false, true, 1.5)
+        corner(s1, 2)
+        local s2 = addBar(11, 11, 0.5, 0.5, 45, false, true, 1.5)
+        corner(s2, 2)
+        addBar(4.5, 4.5, 0.5, 0.5, 0, true, true, 1.4)
+    end
+
+    local function setColor(newCol)
+        for _, entry in ipairs(colored) do
+            if entry.f then entry.f.BackgroundColor3 = newCol end
+            if entry.st then entry.st.Color = newCol end
+        end
+    end
+    return box, setColor
+end
+
+-- Dynamic countdown to December 25 (sandbox-safe)
+local function xmasCountdown()
+    local ok, str = pcall(function()
+        local now = os.date("*t")
+        if now.month == 12 and now.day == 25 then
+            return "DEC 25  •  MERRY CHRISTMAS"
+        end
+        local cur = os.time(now)
+        local target = os.time({ year = now.year, month = 12, day = 25, hour = 0, min = 0, sec = 0 })
+        if cur > target then
+            target = os.time({ year = now.year + 1, month = 12, day = 25, hour = 0, min = 0, sec = 0 })
+        end
+        local diff = math.max(0, target - cur)
+        return string.format("%dD %02dH %02dM  TO DEC 25", math.floor(diff / 86400), math.floor((diff % 86400) / 3600), math.floor((diff % 3600) / 60))
+    end)
+    return ok and str or "SEASONAL EDITION"
+end
+
+-- ── SINGLE RENDER LOOP & SCREENGUI ───────────────────────────
+UI.conn = RunService.RenderStepped:Connect(function(dt)
+    local cdt = math.min(dt, 0.05)
+    UI.t = UI.t + cdt
+    for _, fn in pairs(UI.tasks) do
+        pcall(fn, cdt, UI.t)
+    end
+end)
+
+screenGui = new("ScreenGui", {
+    Name = "KZM_Observatory",
+    ResetOnSpawn = false,
+    ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+    DisplayOrder = 220,
+})
+safeParentGui(screenGui)
+
+releaseIntro = function()
+    if introDone then return end
+    introDone = true
+    for _, fn in ipairs(introWaiters) do task.spawn(fn) end
+    introWaiters = {}
+end
+afterIntro = function(fn)
+    if introDone then task.spawn(fn) else introWaiters[#introWaiters + 1] = fn end
+end
+
+local insetY = 0
+pcall(function() insetY = GuiService:GetGuiInset().Y end)
+
+function UI.destroy()
+    if not UI.alive then return end
+    UI.alive = false
+    table.clear(UI.tasks)
+    if UI.conn then
+        pcall(function() UI.conn:Disconnect() end)
+        UI.conn = nil
+    end
+    for _, c in ipairs(UI.conns) do pcall(function() c:Disconnect() end) end
+    table.clear(UI.conns)
+    pcall(function() screenGui:Destroy() end)
+    for _, root in ipairs(collectRoots()) do
+        pcall(function()
+            local i = root:FindFirstChild("KZM_ObsIntro")
+            if i then i:Destroy() end
+        end)
+    end
+    pcall(function()
+        local b = Lighting:FindFirstChild("KZM_ObsBlur")
+        if b then b:Destroy() end
+    end)
+    if ENV.KZM_NOEL == UI then ENV.KZM_NOEL = nil end
+    if type(shared) == "table" and shared.KZM_NOEL == UI then
+        pcall(function() shared.KZM_NOEL = nil end)
+    end
+end
+
+-- ── 3D PARAMETRIC HOLIDAY MODEL LIBRARY (136 VERTICES EACH) ──
+local NUM_PTS, NUM_EDGES = 136, 30
+
+local function buildHolidayModels()
+    local models = {}
+    local function newModel(title, sub, code)
+        return { title = title, sub = sub, code = code, pts = {}, edges = {} }
+    end
+    local function pushPt(m, x, y, z, tag, sz, hero)
+        if #m.pts >= NUM_PTS then return end
+        m.pts[#m.pts + 1] = { x = x, y = y, z = z, tag = tag or "snow", sz = sz or 3.6, hero = hero or false }
+    end
+    local function link(m, a, b, tag)
+        if #m.edges >= NUM_EDGES or not m.pts[a] or not m.pts[b] then return end
+        m.edges[#m.edges + 1] = { a = a, b = b, tag = tag or "gold" }
+    end
+    local function finalize(m)
+        while #m.pts < NUM_PTS do
+            local k = #m.pts
+            pushPt(m, math.cos(k * 2.4) * 0.15, (k / NUM_PTS - 0.5) * 0.6, math.sin(k * 2.4) * 0.15, "ice", 2.2, false)
+        end
+        return m
+    end
+
+    -- 1. Main — 3D Spiral Grand Christmas Tree
+    do
+        local m = newModel("MAIN", "Spiral Evergreen Orrery", "TREE")
+        pushPt(m, 0, 0.94, 0, "goldHi", 9.0, true)
+        for i = 1, 4 do
+            local a = (i - 1) * math.pi / 2
+            pushPt(m, math.cos(a) * 0.16, 0.94, math.sin(a) * 0.16, "goldHi", 4.6, true)
+        end
+        pushPt(m, 0, 1.09, 0, "white", 4.2, true)
+        pushPt(m, 0, 0.79, 0, "gold", 4.2, false)
+        for i = 1, 3 do
+            local a = i * TAU / 3
+            pushPt(m, math.cos(a) * 0.11, 0.94 + math.sin(a) * 0.11, 0, "gold", 3.6, false)
+        end
+        for i = 0, 87 do
+            local f = i / 87
+            local y = 0.76 - f * 1.44
+            local ang = f * TAU * 8.2
+            local tier = 1 + 0.17 * math.sin(f * math.pi * 12)
+            local rad = (0.04 + (f ^ 1.04) * 0.72) * tier
+            local tag = (i % 5 == 0) and "ice" or ((i % 7 == 0) and "gold" or "auroraA")
+            pushPt(m, math.cos(ang) * rad, y, math.sin(ang) * rad, tag, (i % 7 == 0) and 4.0 or 3.3, false)
+            if i > 0 and i % 4 == 0 and #m.edges < 22 then link(m, 11 + i - 4, 11 + i, "gold") end
+        end
+        for i = 0, 23 do
+            local f = 0.14 + (i / 23) * 0.80
+            local y = 0.76 - f * 1.44
+            local ang = i * 2.39996
+            local rad = (0.06 + (f ^ 1.04) * 0.76) * (1 + 0.08 * math.sin(i))
+            local tag = (i % 3 == 0) and "accent2" or ((i % 3 == 1) and "goldHi" or "auroraB")
+            pushPt(m, math.cos(ang) * rad, y, math.sin(ang) * rad, tag, 6.2, true)
+        end
+        pushPt(m, 0, -0.78, 0, "gold", 4.5, false)
+        pushPt(m, 0, -0.88, 0, "gold", 4.8, false)
+        for i = 0, 11 do
+            local a = i * TAU / 12
+            pushPt(m, math.cos(a) * 0.68, -0.88, math.sin(a) * 0.68, "snow", 3.2, false)
+        end
+        link(m, 1, 2, "goldHi"); link(m, 1, 3, "goldHi"); link(m, 1, 4, "goldHi"); link(m, 1, 5, "goldHi")
+        link(m, 1, 6, "goldHi"); link(m, 1, 7, "goldHi")
+        models.Main = finalize(m)
+    end
+
+    -- 2. Combat — 3D Stellated Frost Crystal
+    do
+        local m = newModel("COMBAT", "Stellated Frost Crystal", "PRISM")
+        local apex = { {0,0.92,0},{0,-0.92,0},{0.82,0,0},{-0.82,0,0},{0,0,0.82},{0,0,-0.82} }
+        for _, v in ipairs(apex) do pushPt(m, v[1], v[2], v[3], "accent2", 7.8, true) end
+        for _, ed in ipairs({ {1,3},{1,4},{1,5},{1,6},{2,3},{2,4},{2,5},{2,6},{3,5},{5,4},{4,6},{6,3} }) do
+            link(m, ed[1], ed[2], "accent2")
+            local a, b = apex[ed[1]], apex[ed[2]]
+            for s = 1, 6 do
+                local t = s / 7
+                pushPt(m, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t, (s == 3) and "goldHi" or "accent2", (s == 3) and 4.2 or 3.1, false)
+            end
+        end
+        for i = 0, 7 do
+            local a = i * TAU / 8 + math.pi / 8
+            pushPt(m, math.cos(a) * 0.42, (i % 2 == 0 and 0.42 or -0.42), math.sin(a) * 0.42, "ice", 5.2, true)
+        end
+        for i = 0, 35 do
+            local a = i * TAU / 36
+            pushPt(m, math.cos(a) * 0.98, math.sin(a) * 0.34, math.sin(a) * 0.90, (i % 6 == 0) and "goldHi" or "auroraB", (i % 6 == 0) and 4.8 or 2.8, i % 9 == 0)
+        end
+        pushPt(m, 0, 0, 0, "white", 8.5, true)
+        models.Combat = finalize(m)
+    end
+
+    -- 3. Auto — 3D Clockwork Winter Astrolabe
+    do
+        local m = newModel("AUTO", "Celestial Winter Astrolabe", "ORRERY")
+        pushPt(m, 0, 0, 0, "goldHi", 10.0, true)
+        for i = 1, 5 do local a = i * TAU / 5; pushPt(m, math.cos(a) * 0.18, math.sin(a) * 0.18, 0, "gold", 3.6, false) end
+        local r1s = #m.pts + 1
+        for i = 0, 31 do local a = i * TAU / 32; pushPt(m, math.cos(a) * 0.88, 0, math.sin(a) * 0.88, (i % 4 == 0) and "goldHi" or "auroraB", (i % 8 == 0) and 5.2 or 3.0, i % 8 == 0) end
+        local r2s = #m.pts + 1
+        for i = 0, 31 do local a = i * TAU / 32; pushPt(m, math.cos(a) * 0.68, math.sin(a) * 0.68, 0, (i % 4 == 0) and "gold" or "auroraA", (i % 8 == 0) and 4.8 or 2.9, i % 8 == 0) end
+        local r3s = #m.pts + 1
+        for i = 0, 31 do local a = i * TAU / 32; pushPt(m, math.cos(a) * 0.78, math.sin(a) * 0.44, math.sin(a) * 0.64, (i % 4 == 0) and "accent2" or "ice", (i % 8 == 0) and 5.0 or 2.8, i % 8 == 0) end
+        for i = 0, 33 do
+            local a = i * TAU / 34
+            local r = (i % 3 == 0) and 0.99 or 0.46
+            pushPt(m, math.cos(a) * r, (i % 3 == 0) and 0 or math.sin(a * 2) * 0.46, math.sin(a) * r, (i % 11 == 0) and "goldHi" or "snow", (i % 11 == 0) and 6.4 or 2.5, i % 11 == 0)
+        end
+        for i = 0, 7 do
+            link(m, r1s + i * 4, r1s + ((i * 4 + 4) % 32), "gold")
+            link(m, r2s + i * 4, r2s + ((i * 4 + 4) % 32), "auroraA")
+            link(m, r3s + i * 4, r3s + ((i * 4 + 4) % 32), "ice")
+        end
+        models.Auto = finalize(m)
+    end
+
+    -- 4. Target — 3D Polaris Bearing Sphere
+    do
+        local m = newModel("TARGET", "Polaris Bearing Sphere", "COMPASS")
+        pushPt(m, 0, 0, 0, "accent2", 8.5, true)
+        for _, v in ipairs({ {0,0.94,0},{0,-0.94,0},{0.94,0,0},{-0.94,0,0},{0,0,0.94},{0,0,-0.94} }) do
+            pushPt(m, v[1], v[2], v[3], "goldHi", 6.2, true)
+        end
+        for i = 2, 7 do link(m, 1, i, "accent2") end
+        for ring = 1, 3 do
+            for i = 0, 23 do
+                local a = i * TAU / 24
+                local px, py, pz = 0, 0, 0
+                if ring == 1 then px, py, pz = math.cos(a) * 0.72, 0, math.sin(a) * 0.72
+                elseif ring == 2 then px, py, pz = math.cos(a) * 0.72, math.sin(a) * 0.72, 0
+                else px, py, pz = 0, math.sin(a) * 0.72, math.cos(a) * 0.72 end
+                pushPt(m, px, py, pz, (i % 6 == 0) and "goldHi" or "ice", (i % 6 == 0) and 4.4 or 2.8, false)
+            end
+        end
+        for _, yy in ipairs({ 0.48, -0.48 }) do
+            local rr = math.sqrt(0.72 * 0.72 - yy * yy)
+            for i = 0, 17 do local a = i * TAU / 18; pushPt(m, math.cos(a) * rr, yy, math.sin(a) * rr, "auroraB", 2.7, false) end
+        end
+        for _, sx in ipairs({ -1, 1 }) do
+            for _, sy in ipairs({ -1, 1 }) do
+                for t = 1, 5 do
+                    local d = 0.24 + t * 0.11
+                    pushPt(m, sx * d * 0.7, sy * d * 0.7, 0, (t == 5) and "accent2" or "gold", (t == 5) and 4.4 or 2.5, t == 5)
+                end
+            end
+        end
+        models.Target = finalize(m)
+    end
+
+    -- 5. Extra — 3D Wrapped Solstice Gift Box
+    do
+        local m = newModel("EXTRA", "Wrapped Solstice Cube", "GIFT")
+        local h = 0.56
+        local corners = { {-h,-h,-h},{h,-h,-h},{h,-h,h},{-h,-h,h},{-h,h,-h},{h,h,-h},{h,h,h},{-h,h,h} }
+        for _, c in ipairs(corners) do pushPt(m, c[1], c[2] - 0.1, c[3], "goldHi", 6.2, true) end
+        for _, ed in ipairs({ {1,2},{2,3},{3,4},{4,1},{5,6},{6,7},{7,8},{8,5},{1,5},{2,6},{3,7},{4,8} }) do
+            link(m, ed[1], ed[2], "gold")
+            local a, b = corners[ed[1]], corners[ed[2]]
+            for s = 1, 5 do
+                local t = s / 6
+                pushPt(m, a[1] + (b[1] - a[1]) * t, (a[2] + (b[2] - a[2]) * t) - 0.1, a[3] + (b[3] - a[3]) * t, "auroraA", 3.1, false)
+            end
+        end
+        for i = 0, 19 do
+            local t = -h + (i / 19) * (h * 2)
+            pushPt(m, 0, t - 0.1, h + 0.02, "accent2", 3.7, false)
+            pushPt(m, 0, t - 0.1, -h - 0.02, "accent2", 3.7, false)
+        end
+        pushPt(m, 0, h - 0.08, 0, "goldHi", 7.8, true)
+        for s = -1, 1, 2 do
+            for i = 0, 12 do
+                local a = i * TAU / 13
+                pushPt(m, s * (0.20 + math.cos(a) * 0.19), (h + 0.10) + math.sin(a) * 0.17, math.sin(a * 2) * 0.07, "accent2", 3.8, i % 4 == 0)
+            end
+        end
+        models.Extra = finalize(m)
+    end
+
+    -- 6. Fun — 3D Helical Blizzard Snowglobe
+    do
+        local m = newModel("FUN", "Helical Blizzard Globe", "GLOBE")
+        local golden = math.pi * (3 - math.sqrt(5))
+        for i = 0, 63 do
+            local y = 1 - (i / 63) * 1.72
+            local rad = math.sqrt(math.max(0, 1 - (y * y))) * 0.88
+            local th = golden * i
+            pushPt(m, math.cos(th) * rad, y * 0.88 + 0.06, math.sin(th) * rad, (i % 5 == 0) and "ice" or "snow", (i % 7 == 0) and 3.4 or 2.4, false)
+        end
+        for s = 0, 2 do
+            local sIdx = #m.pts + 1
+            for i = 0, 17 do
+                local f = i / 17
+                local a = f * TAU * 2.5 + s * (TAU / 3)
+                local r = 0.08 + math.sin(f * math.pi) * 0.56
+                pushPt(m, math.cos(a) * r, -0.58 + f * 1.24, math.sin(a) * r, (s == 0) and "goldHi" or ((s == 1) and "auroraA" or "auroraB"), 4.2, i % 6 == 0)
+                if i > 0 and i % 3 == 0 then link(m, sIdx + i - 3, sIdx + i, (s == 0) and "gold" or "auroraB") end
+            end
+        end
+        for i = 0, 17 do local a = i * TAU / 18; pushPt(m, math.cos(a) * 0.62, -0.78, math.sin(a) * 0.62, "gold", 4.0, i % 6 == 0) end
+        models.Fun = finalize(m)
+    end
+
+    -- 7. CH — 3D Sovereign Royal Crown
+    do
+        local m = newModel("CH", "Sovereign Winter Crown", "CROWN")
+        local bStart = #m.pts + 1
+        for i = 0, 31 do local a = i * TAU / 32; pushPt(m, math.cos(a) * 0.80, -0.46, math.sin(a) * 0.80, (i % 4 == 0) and "goldHi" or "gold", (i % 4 == 0) and 4.6 or 3.3, false) end
+        for i = 0, 23 do local a = i * TAU / 24; pushPt(m, math.cos(a) * 0.82, -0.24, math.sin(a) * 0.82, (i % 3 == 0) and "accent2" or "gold", (i % 3 == 0) and 5.6 or 3.0, i % 3 == 0) end
+        local pStart = #m.pts + 1
+        for i = 0, 47 do
+            local a = i * TAU / 48
+            local peak = (math.cos(a * 8) * 0.5 + 0.5) ^ 1.5
+            pushPt(m, math.cos(a) * (0.82 + peak * 0.14), -0.18 + peak * 0.64, math.sin(a) * (0.82 + peak * 0.14), (peak > 0.92) and "goldHi" or "gold", (peak > 0.92) and 6.2 or 3.3, peak > 0.92)
+        end
+        for i = 0, 7 do
+            link(m, bStart + i * 4, bStart + ((i * 4 + 4) % 32), "gold")
+            link(m, pStart + i * 6, bStart + i * 4, "goldHi")
+        end
+        pushPt(m, 0, 0.72, 0, "goldHi", 9.0, true)
+        for i = 0, 15 do local a = i * TAU / 16; pushPt(m, math.cos(a) * 0.36, 0.72 + math.sin(a) * 0.22, 0, "auroraB", 3.1, false) end
+        for i = 0, 14 do local a = i * TAU / 15; pushPt(m, 0, 0.72 + math.sin(a) * 0.22, math.cos(a) * 0.36, "ice", 3.1, false) end
+        models.CH = finalize(m)
+    end
+
+    -- 8. Configs — 3D Hexagonal Cryo-Lattice
+    do
+        local m = newModel("CONFIGS", "Hexagonal Cryo-Lattice", "CRYSTAL")
+        pushPt(m, 0, 0, 0, "white", 8.8, true)
+        local armTips = {}
+        for k = 0, 5 do
+            local a = k * TAU / 6
+            local ca, sa = math.cos(a), math.sin(a)
+            for s = 1, 6 do
+                local d = s * 0.145
+                local idx = #m.pts + 1
+                pushPt(m, ca * d, sa * d, 0, (s == 6) and "goldHi" or "ice", (s == 6) and 5.8 or 3.3, s == 6)
+                if s == 6 then armTips[k + 1] = idx; link(m, 1, idx, "ice") end
+            end
+            for _, bd in ipairs({ 0.44, 0.66 }) do
+                for _, side in ipairs({ -1, 1 }) do
+                    local ba = a + side * (math.pi / 3)
+                    pushPt(m, ca * bd + math.cos(ba) * 0.22, sa * bd + math.sin(ba) * 0.22, 0, "auroraB", 3.2, false)
+                    pushPt(m, ca * bd + math.cos(ba) * 0.12, sa * bd + math.sin(ba) * 0.12, 0, "ice", 2.6, false)
+                end
+            end
+        end
+        for _, zz in ipairs({ -0.34, 0.34 }) do
+            local rIdx = #m.pts + 1
+            for i = 0, 17 do
+                local a = i * TAU / 18
+                pushPt(m, math.cos(a) * 0.56, math.sin(a) * 0.56, zz, (i % 3 == 0) and "goldHi" or "auroraA", (i % 3 == 0) and 4.4 or 2.8, i % 6 == 0)
+            end
+            for i = 0, 5 do link(m, rIdx + i * 3, rIdx + ((i * 3 + 3) % 18), "gold") end
+        end
+        for k = 1, 6 do link(m, armTips[k], armTips[(k % 6) + 1], "auroraB") end
+        models.Configs = finalize(m)
+    end
+
+    return models
+end
+
+-- ── RIBBON TOAST NOTIFICATIONS ───────────────────────────────
+do
+    local holder = new("Frame", {
+        Name = "Toasts",
+        AnchorPoint = Vector2.new(1, 0),
+        Position = UDim2.new(1, -14, 0, 14),
+        Size = UDim2.fromOffset(COMPACT and 256 or 308, 0),
+        AutomaticSize = Enum.AutomaticSize.Y,
+        BackgroundTransparency = 1,
+        ZIndex = 920,
+    }, screenGui)
+    new("UIListLayout", {
+        Padding = UDim.new(0, 8),
+        SortOrder = Enum.SortOrder.LayoutOrder,
+        HorizontalAlignment = Enum.HorizontalAlignment.Right,
+    }, holder)
+
+    local active, seq = {}, 0
+    local function dismiss(e)
+        if e.dead then return end
+        e.dead = true
+        for i, v in ipairs(active) do if v == e then table.remove(active, i); break end end
+        tween(e.card, 0.28, { Position = UDim2.new(1.25, 0, 0, 0) }, Enum.EasingStyle.Back, Enum.EasingDirection.In)
+        task.delay(0.22, function() tween(e.wrap, 0.2, { Size = UDim2.new(1, 0, 0, 0) }) end)
+        task.delay(0.48, function() if e.wrap then e.wrap:Destroy() end end)
+    end
+
+    function UI.notify(title, text, color, dur)
+        if not UI.alive then return end
+        local T = UI.theme
+        title, text = tostring(title or ""), tostring(text or "")
+        color, dur = color or T.gold, dur or 3.6
+        local key = title .. "\n" .. text
+        for _, e in ipairs(active) do
+            if e.key == key and not e.dead then
+                e.count = e.count + 1
+                e.badge.Text = "×" .. e.count
+                e.badge.Visible = true
+                e.gen = e.gen + 1
+                local g = e.gen
+                e.bar.Size = UDim2.new(1, 0, 0, 2)
+                tween(e.bar, dur, { Size = UDim2.new(0, 0, 0, 2) }, Enum.EasingStyle.Linear)
+                e.pop.Scale = 1.04
+                tween(e.pop, 0.22, { Scale = 1 }, Enum.EasingStyle.Back)
+                task.delay(dur, function() if e.gen == g then dismiss(e) end end)
+                return
+            end
+        end
+        if #active >= 3 then dismiss(active[1]) end
+        seq = seq + 1
+
+        local wrap = new("Frame", { Size = UDim2.new(1, 0, 0, 58), BackgroundTransparency = 1, LayoutOrder = seq }, holder)
+        local card = new("Frame", {
+            Size = UDim2.fromScale(1, 1),
+            Position = UDim2.new(1.25, 0, 0, 0),
+            BackgroundColor3 = T.glass,
+            BackgroundTransparency = 0.06,
+            BorderSizePixel = 0,
+            ClipsDescendants = true,
+        }, wrap)
+        corner(card, 14)
+        stroke(card, color, 1.1, 0.40)
+        local pop = new("UIScale", {}, card)
+        new("Frame", { Size = UDim2.new(0, 3, 1, 0), BackgroundColor3 = color, BorderSizePixel = 0 }, card)
+        local icon = makePolaris(card, 14, color, 4)
+        icon.Position = UDim2.fromOffset(18, 18)
+        new("TextLabel", {
+            Position = UDim2.fromOffset(32, 9),
+            Size = UDim2.new(1, -72, 0, 15),
+            BackgroundTransparency = 1,
+            Text = title,
+            TextColor3 = T.text,
+            Font = Enum.Font.GothamBold,
+            TextSize = 11,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+        }, card)
+        new("TextLabel", {
+            Position = UDim2.fromOffset(32, 25),
+            Size = UDim2.new(1, -42, 0, 26),
+            BackgroundTransparency = 1,
+            Text = text,
+            TextColor3 = T.dim,
+            Font = Enum.Font.Gotham,
+            TextSize = 10,
+            TextWrapped = true,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            TextYAlignment = Enum.TextYAlignment.Top,
+        }, card)
+        local badge = new("TextLabel", {
+            Position = UDim2.new(1, -36, 0, 9),
+            Size = UDim2.fromOffset(26, 15),
+            BackgroundColor3 = color,
+            BackgroundTransparency = 0.72,
+            Text = "×1",
+            TextColor3 = T.white,
+            Font = Enum.Font.GothamBold,
+            TextSize = 9,
+            Visible = false,
+        }, card)
+        corner(badge, 8)
+        local bar = new("Frame", {
+            AnchorPoint = Vector2.new(0, 1),
+            Position = UDim2.new(0, 0, 1, 0),
+            Size = UDim2.new(1, 0, 0, 2),
+            BackgroundColor3 = color,
+            BorderSizePixel = 0,
+        }, card)
+        local hit = new("TextButton", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "", AutoButtonColor = false, ZIndex = 6 }, card)
+        local e = { key = key, wrap = wrap, card = card, bar = bar, badge = badge, pop = pop, count = 1, gen = 1, dead = false }
+        active[#active + 1] = e
+        hit.Activated:Connect(function() dismiss(e) end)
+        tween(card, 0.42, { Position = UDim2.fromOffset(0, 0) }, Enum.EasingStyle.Back)
+        tween(bar, dur, { Size = UDim2.new(0, 0, 0, 2) }, Enum.EasingStyle.Linear)
+        task.delay(dur, function() if e.gen == 1 then dismiss(e) end end)
+    end
+end
+
+-- ── INTRO: MIDNIGHT POLARIS & CRYSTAL SHUTTER REVEAL ─────────
+do
+    local T = UI.theme
+    local gui = new("ScreenGui", {
+        Name = "KZM_ObsIntro",
+        IgnoreGuiInset = true,
+        ResetOnSpawn = false,
+        DisplayOrder = 1000,
+        ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+    })
+    safeParentGui(gui)
+
+    -- Skip heavy Lighting BlurEffect on mobile / Delta compact mode for smooth FPS
+    local blur
+    if not COMPACT then
+        pcall(function()
+            blur = Instance.new("BlurEffect")
+            blur.Name = "KZM_ObsBlur"
+            blur.Size = 0
+            blur.Parent = Lighting
+        end)
+    end
+
+    local shutL = new("Frame", { Size = UDim2.new(0.5, 2, 1, 0), BackgroundColor3 = T.skyTop, BackgroundTransparency = 1, BorderSizePixel = 0, Active = true, ZIndex = 1 }, gui)
+    local shutR = new("Frame", { Position = UDim2.new(0.5, 0, 0, 0), Size = UDim2.new(0.5, 2, 1, 0), BackgroundColor3 = T.skyTop, BackgroundTransparency = 1, BorderSizePixel = 0, Active = true, ZIndex = 1 }, gui)
+    local seamL = new("Frame", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromScale(1, 0), Size = UDim2.new(0, 1, 1, 0), BackgroundColor3 = T.gold, BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 2 }, shutL)
+    local seamR = new("Frame", { Position = UDim2.fromScale(0, 0), Size = UDim2.new(0, 1, 1, 0), BackgroundColor3 = T.gold, BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 2 }, shutR)
+
+    local stage = new("Frame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ZIndex = 4 }, gui)
+    local aurora = new("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.fromScale(0.5, 0.44),
+        Size = UDim2.new(1.3, 0, 0, 170),
+        BackgroundColor3 = T.auroraA,
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        ZIndex = 2,
+    }, stage)
+    new("UIGradient", {
+        Color = ColorSequence.new({
+            ColorSequenceKeypoint.new(0, T.auroraA),
+            ColorSequenceKeypoint.new(0.5, T.auroraB),
+            ColorSequenceKeypoint.new(1, T.auroraC),
+        }),
+        Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 1),
+            NumberSequenceKeypoint.new(0.5, 0.25),
+            NumberSequenceKeypoint.new(1, 1),
+        }),
+    }, aurora)
+
+    local treeDots = {}
+    local N_INTRO = COMPACT and 52 or 72
+    for i = 1, N_INTRO do
+        local f = (i - 1) / (N_INTRO - 1)
+        local d = new("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromScale(0.5, 0.42),
+            Size = UDim2.fromOffset(i % 5 == 0 and 5 or 3, i % 5 == 0 and 5 or 3),
+            BackgroundColor3 = (i % 6 == 0) and T.goldHi or ((i % 3 == 0) and T.auroraA or T.snow),
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            ZIndex = 5,
+        }, stage)
+        round(d)
+        treeDots[i] = {
+            f = d, h = f, ang = f * TAU * 6.5, rad = (0.04 + f * 0.92) * (COMPACT and 68 or 86),
+            sx = (math.random() - 0.5) * 760, sy = (math.random() - 0.5) * 480,
+        }
+    end
+
+    local star, starBars, starCore = makePolaris(stage, COMPACT and 28 or 36, T.goldHi, 8)
+    star.Position = UDim2.new(0.5, 0, 0.42, COMPACT and -88 or -108)
+    local starScale = new("UIScale", { Scale = 0 }, star)
+
+    local flare = new("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.42), Size = UDim2.fromOffset(20, 2), BackgroundColor3 = T.goldHi, BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 7 }, stage)
+    round(flare)
+
+    local titleLbl = new("TextLabel", {
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0.5, 0, 0.42, COMPACT and 104 or 134),
+        Size = UDim2.fromOffset(380, 44),
+        BackgroundTransparency = 1,
+        Text = "K   Z   M",
+        TextColor3 = T.white,
+        Font = Enum.Font.GothamBlack,
+        TextSize = COMPACT and 34 or 44,
+        TextTransparency = 1,
+        ZIndex = 9,
+    }, stage)
+    new("UIGradient", {
+        Rotation = 90,
+        Color = ColorSequence.new({
+            ColorSequenceKeypoint.new(0, T.snow),
+            ColorSequenceKeypoint.new(0.6, T.goldHi),
+            ColorSequenceKeypoint.new(1, T.gold),
+        }),
+    }, titleLbl)
+    local subLbl = new("TextLabel", {
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0.5, 0, 0.42, COMPACT and 134 or 168),
+        Size = UDim2.fromOffset(380, 18),
+        BackgroundTransparency = 1,
+        Text = "THE WINTER OBSERVATORY",
+        TextColor3 = T.goldHi,
+        Font = Enum.Font.GothamMedium,
+        TextSize = COMPACT and 12 or 14,
+        TextTransparency = 1,
+        ZIndex = 9,
+    }, stage)
+
+    local lineTrack = new("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.42, COMPACT and 158 or 198), Size = UDim2.fromOffset(COMPACT and 186 or 220, 2), BackgroundColor3 = T.stroke, BackgroundTransparency = 0.7, BorderSizePixel = 0, ZIndex = 9 }, stage)
+    local lineFill = new("Frame", { Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = T.goldHi, BorderSizePixel = 0 }, lineTrack)
+    local phaseLbl = new("TextLabel", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.42, COMPACT and 176 or 218), Size = UDim2.fromOffset(280, 14), BackgroundTransparency = 1, Text = "ALIGNING AURORA", TextColor3 = T.dim, Font = Enum.Font.Code, TextSize = 10, TextTransparency = 1, ZIndex = 9 }, stage)
+    local skipLbl = new("TextLabel", { AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -18), Size = UDim2.fromOffset(240, 14), BackgroundTransparency = 1, Text = "tap anywhere to skip", TextColor3 = T.dim, Font = Enum.Font.Gotham, TextSize = 10, TextTransparency = 1, ZIndex = 10 }, gui)
+
+    local skipped = ENV.KZM_FASTLOAD and true or false
+    local skipReady, converged, prog, tgtProg, cleaned = false, 0, 0, 0, false
+
+    local skipConn = UserInputService.InputBegan:Connect(function(i)
+        if not skipReady or skipped then return end
+        local ut = i.UserInputType
+        if ut == Enum.UserInputType.MouseButton1 or ut == Enum.UserInputType.Touch or ut == Enum.UserInputType.Keyboard then
+            skipped = true
+            tgtProg = 1
+        end
+    end)
+
+    UI.tasks.introLoop = function(dt, t)
+        converged = math.min(1, converged + dt * (skipped and 4.5 or 0.96))
+        local ease = 1 - (1 - converged) ^ 3
+        prog = prog + (tgtProg - prog) * math.min(1, dt * 6)
+        lineFill.Size = UDim2.new(prog, 0, 1, 0)
+        local rot = t * 1.15
+        aurora.Rotation = math.sin(t * 0.4) * 5
+        star.Rotation = math.sin(t * 1.8) * 14
+        local vp = gui.AbsoluteSize
+        local baseX, baseY = vp.X * 0.5, vp.Y * 0.42
+        local hSpan = COMPACT and 144 or 186
+        local hTop  = COMPACT and 68 or 88
+        for _, p in ipairs(treeDots) do
+            local a = p.ang + rot
+            local tx = baseX + math.cos(a) * p.rad
+            local ty = baseY - hTop + p.h * hSpan
+            local tz = math.sin(a) * p.rad
+            p.f.Position = UDim2.fromOffset(baseX + p.sx * (1 - ease) + (tx - baseX) * ease, baseY + p.sy * (1 - ease) + (ty - baseY) * ease)
+            local dp = math.clamp((tz + 90) / 180, 0.15, 1)
+            p.f.BackgroundTransparency = 1 - (dp * (0.25 + 0.75 * ease))
+        end
+    end
+
+    local function W(sec) task.wait(skipped and math.min(sec, 0.03) or sec) end
+    local function cleanup()
+        if cleaned then return end
+        cleaned = true
+        UI.tasks.introLoop = nil
+        pcall(function() skipConn:Disconnect() end)
+        pcall(function() gui:Destroy() end)
+        if blur then pcall(function() blur:Destroy() end) end
+    end
+
+    local function run()
+        tween(shutL, 0.34, { BackgroundTransparency = 0.05 })
+        tween(shutR, 0.34, { BackgroundTransparency = 0.05 })
+        if blur then tween(blur, 0.65, { Size = 16 }) end
+        tween(aurora, 0.85, { BackgroundTransparency = 0.78 })
+        tween(starScale, 0.8, { Scale = 1 }, Enum.EasingStyle.Back)
+        W(0.42)
+        skipReady = true
+        if not skipped then tween(skipLbl, 0.35, { TextTransparency = 0.4 }) end
+
+        tween(titleLbl, 0.55, { TextTransparency = 0 })
+        tween(subLbl, 0.70, { TextTransparency = 0.12 })
+        tween(phaseLbl, 0.30, { TextTransparency = 0.25 })
+
+        local steps = {
+            { 0.32, 0.34, "CALIBRATING 3D MORPH ENGINE" },
+            { 0.66, 0.36, "WEAVING AURORA CANOPY" },
+            { 0.90, 0.30, "POLISHING CRYSTAL SHUTTER" },
+            { 1.00, 0.26, "WELCOME, " .. string.upper(LocalPlayer.DisplayName) },
+        }
+        for _, st in ipairs(steps) do
+            phaseLbl.Text = st[3]
+            tgtProg = st[1]
+            W(st[2])
+        end
+
+        flare.BackgroundTransparency = 0.15
+        tween(flare, 0.36, { Size = UDim2.fromOffset(COMPACT and 520 or 780, 3), BackgroundTransparency = 1 })
+        tween(stage, 0.26, { Position = UDim2.fromOffset(0, -18) })
+        for _, d in ipairs(treeDots) do tween(d.f, 0.24, { BackgroundTransparency = 1 }) end
+        tween(titleLbl, 0.22, { TextTransparency = 1 })
+        tween(subLbl, 0.20, { TextTransparency = 1 })
+        tween(phaseLbl, 0.18, { TextTransparency = 1 })
+        tween(lineTrack, 0.18, { BackgroundTransparency = 1 })
+        tween(lineFill, 0.18, { BackgroundTransparency = 1 })
+        tween(skipLbl, 0.12, { TextTransparency = 1 })
+        tween(aurora, 0.26, { BackgroundTransparency = 1 })
+        for _, b in ipairs(starBars) do tween(b, 0.18, { BackgroundTransparency = 1 }) end
+        tween(starCore, 0.18, { BackgroundTransparency = 1 })
+        tween(seamL, 0.22, { BackgroundTransparency = 0.15 })
+        tween(seamR, 0.22, { BackgroundTransparency = 0.15 })
+        W(0.16)
+
+        releaseIntro()
+        tween(shutL, 0.72, { Position = UDim2.new(-0.52, 0, 0, 0) }, Enum.EasingStyle.Quint, Enum.EasingDirection.InOut)
+        tween(shutR, 0.72, { Position = UDim2.new(1.02, 0, 0, 0) }, Enum.EasingStyle.Quint, Enum.EasingDirection.InOut)
+        if blur then tween(blur, 0.68, { Size = 0 }) end
+        W(0.76)
+    end
+
+    task.spawn(function()
+        pcall(run)
+        releaseIntro()
+        cleanup()
+    end)
+    task.delay(10, function()
+        releaseIntro()
+        cleanup()
+    end)
+end
+
+-- ── MAIN PANORAMIC WINTER OBSERVATORY SHELL ──────────────────
+do
+    local kp, nkp = ColorSequenceKeypoint.new, NumberSequenceKeypoint.new
+    local WIN_W    = COMPACT and 650 or 880
+    local WIN_H    = COMPACT and 416 or 562
+    local CANOPY_H = COMPACT and 96 or 128
+    local DOCK_H   = COMPACT and 48 or 56
+    local RADIUS   = 24
+
+    local MODELS = buildHolidayModels()
+    local TAB_COLORS = function(T)
+        return {
+            Main    = T.gold,
+            Combat  = T.accent2,
+            Auto    = T.auroraB,
+            Target  = T.auroraC,
+            Extra   = T.auroraA,
+            Fun     = T.ice,
+            CH      = T.goldHi,
+            Configs = T.snow,
+        }
+    end
+
+    local currentTab = "Main"
+    local isOpen, animS, animV, animSettled = false, 0, 0, true
+    local restPos = UDim2.new(0.5, 0, 0.5, COMPACT and 8 or 0)
+    local mouseRelX, mouseRelY = 0.5, 0.5
+    local winDragVelX = 0
+    local shakeAmp = 0
+
+    local shadows = {}
+    for i = 1, 3 do
+        local pad = i * 12
+        local f = new("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            BackgroundColor3 = Color3.new(0, 0, 0),
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            Visible = false,
+            Active = false,
+            ZIndex = 94 + i,
+        }, screenGui)
+        corner(f, RADIUS + pad)
+        shadows[i] = { f = f, pad = pad, alpha = 0.22 / i }
+    end
+
+    local window = new("Frame", {
+        Name = "Observatory",
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = restPos,
+        Size = UDim2.fromOffset(WIN_W, WIN_H),
+        BackgroundColor3 = UI.theme.base,
+        BackgroundTransparency = 0.04,
+        BorderSizePixel = 0,
+        Active = true,
+        Visible = false,
+        ClipsDescendants = true,
+        ZIndex = 100,
+    }, screenGui)
+    if type(ENV.KZM_OBS_WINPOS) == "table" and #ENV.KZM_OBS_WINPOS == 4 then
+        local p = ENV.KZM_OBS_WINPOS
+        window.Position = UDim2.new(p[1], p[2], p[3], p[4])
+        restPos = window.Position
+    end
+    local winCorner = corner(window, RADIUS)
+    local winScale = new("UIScale", {}, window)
+
+    local function baseScale()
+        local sz = screenGui.AbsoluteSize
+        if sz.X < 100 or sz.Y < 100 then
+            local cam = workspace.CurrentCamera
+            sz = cam and cam.ViewportSize or Vector2.new(1280, 720)
+        end
+        local padX = COMPACT and 36 or 28
+        local padY = COMPACT and 38 or 44
+        return math.clamp(math.min((sz.X - padX) / WIN_W, (sz.Y - padY) / WIN_H), 0.36, 1.25)
+    end
+
+    local innerRoot = new("Frame", {
+        Name = "InnerRoot",
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.fromScale(0.5, 0.5),
+        Size = UDim2.fromOffset(WIN_W, WIN_H),
+        BackgroundTransparency = 1,
+        Visible = false,
+    }, window)
+
+    -- Soft ambient layered atmosphere glow (smooth 10-ring halos, no hard banding)
+    local baseGrad = new("UIGradient", { Rotation = 128 }, window)
+    local glow1, g1r = makeGlow(innerRoot, UI.theme.auroraA, 540, 0.14, 1)
+    local glow2, g2r = makeGlow(innerRoot, UI.theme.auroraB, 500, 0.13, 1)
+    local cursorSpot, csR = makeGlow(innerRoot, UI.theme.gold, 340, 0.12, 2)
+
+    -- ── LIVE AURORA BOREALIS & PINE FOREST CANOPY ────────────
+    local canopy = new("Frame", {
+        Name = "Canopy",
+        Size = UDim2.new(1, 0, 0, CANOPY_H),
+        BackgroundColor3 = UI.theme.skyTop,
+        BorderSizePixel = 0,
+        ClipsDescendants = true,
+        Active = true,
+        ZIndex = 3,
+    }, innerRoot)
+    local skyGrad = new("UIGradient", { Rotation = 90 }, canopy)
+
+    -- Twinkling canopy starfield
+    local stars = {}
+    for i = 1, 36 do
+        local sz = (i % 7 == 0) and 3 or ((i % 3 == 0) and 2 or 1)
+        local s = new("Frame", {
+            Position = UDim2.fromScale(math.random(), 0.06 + math.random() * 0.62),
+            Size = UDim2.fromOffset(sz, sz),
+            BackgroundColor3 = (i % 7 == 0) and UI.theme.goldHi or UI.theme.snow,
+            BorderSizePixel = 0,
+            Active = false,
+            ZIndex = 4,
+        }, canopy)
+        round(s)
+        stars[i] = { f = s, ph = math.random() * TAU, sp = 1.1 + math.random() * 2.0 }
+    end
+
+    -- Smooth Aurora Borealis curtains (soft translucent horizontal ribbons)
+    local auroraBands = {}
+    local auroraHolder = new("Frame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Active = false, ZIndex = 4 }, canopy)
+    for i = 1, 4 do
+        local band = new("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromScale(0.18 + i * 0.18, 0.30 + (i % 2) * 0.16),
+            Size = UDim2.fromOffset(COMPACT and 340 or 480, COMPACT and 64 or 88),
+            Rotation = -6 + i * 3.5,
+            BackgroundColor3 = Color3.new(1, 1, 1),
+            BackgroundTransparency = 0.86,
+            BorderSizePixel = 0,
+            Active = false,
+            ZIndex = 4,
+        }, auroraHolder)
+        round(band)
+        local bg = new("UIGradient", {
+            Rotation = 90,
+            Transparency = NumberSequence.new({ nkp(0, 1), nkp(0.42, 0.28), nkp(0.75, 0.58), nkp(1, 1) }),
+        }, band)
+        auroraBands[i] = { f = band, g = bg, ph = i * 1.4, bx = 0.16 + i * 0.18, by = 0.28 + (i % 2) * 0.16 }
+    end
+
+    -- Hero Polaris beacon tucked cleanly in upper sky
+    local skyPolaris, skyPolBars = makePolaris(canopy, COMPACT and 18 or 24, UI.theme.goldHi, 6)
+    skyPolaris.Position = UDim2.new(0.60, 0, 0.26, 0)
+
+    -- Rebuilt sculpted crimson-and-gold Santa sleigh + Santa + 2 galloping reindeer
+    local sleighScale = COMPACT and 0.78 or 0.96
+    local sleigh, updateSleighAnim, recolorSleigh = makeSleighRig(canopy, sleighScale, 6)
+    local sleighState = { x = -180, cd = 1.6, trailAcc = 0, trailIdx = 1 }
+
+    -- Pooled golden stardust trail behind sleigh (zero per-frame Instance.new GC lag on mobile!)
+    local TRAIL_COUNT = 16
+    local trailPool = {}
+    for i = 1, TRAIL_COUNT do
+        local sz = (i % 3 == 0) and 3 or 2
+        local dot = new("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Size = UDim2.fromOffset(sz, sz),
+            BackgroundColor3 = (i % 4 == 0) and UI.theme.ice or UI.theme.goldHi,
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            Active = false,
+            ZIndex = 5,
+        }, canopy)
+        round(dot)
+        trailPool[i] = { f = dot, life = 0, maxLife = 0.75, x = 0, y = 0, vx = 0, vy = 0 }
+    end
+
+    -- 3-layer parallax snow-dusted pine forest ridge
+    local forestLayers = { {}, {}, {} }
+    local forestFrames = {}
+    for layer = 1, 3 do
+        local lf = new("Frame", {
+            Name = "Forest" .. layer,
+            Size = UDim2.fromScale(1.12, 1),
+            Position = UDim2.new(-0.06, 0, 0, 0),
+            BackgroundTransparency = 1,
+            Active = false,
+            ZIndex = 6 + layer,
+        }, canopy)
+        forestFrames[layer] = lf
+        local count = COMPACT and (11 + layer * 2) or (15 + layer * 3)
+        for i = 0, count do
+            local x = (i / count) * (WIN_W * 1.12)
+            local h = (COMPACT and 15 or 20) + (layer * 6) + ((i * 37) % 16)
+            local baseW = 14 + layer * 4
+            local tr = new("Frame", {
+                AnchorPoint = Vector2.new(0.5, 1),
+                Position = UDim2.new(0, x, 1, 6),
+                Size = UDim2.fromOffset(baseW, h),
+                BackgroundTransparency = 1,
+                Active = false,
+                ZIndex = 6 + layer,
+            }, lf)
+            local treeParts = {}
+            for tier = 1, 3 do
+                local tw = baseW * (1.1 - tier * 0.24)
+                local sq = new("Frame", {
+                    AnchorPoint = Vector2.new(0.5, 0.5),
+                    Position = UDim2.new(0.5, 0, 1 - tier * 0.24, 0),
+                    Size = UDim2.fromOffset(tw, tw),
+                    Rotation = 45,
+                    BackgroundColor3 = UI.theme["forest" .. layer],
+                    BorderSizePixel = 0,
+                    Active = false,
+                    ZIndex = 6 + layer,
+                }, tr)
+                treeParts[#treeParts + 1] = sq
+            end
+            forestLayers[layer][#forestLayers[layer] + 1] = treeParts
+        end
+    end
+
+    -- Soft fade joining forest bottom seamlessly into glass canvas
+    local canopyFade = new("Frame", {
+        AnchorPoint = Vector2.new(0, 1),
+        Position = UDim2.fromScale(0, 1),
+        Size = UDim2.new(1, 0, 0, 26),
+        BackgroundColor3 = UI.theme.base,
+        BorderSizePixel = 0,
+        Active = false,
+        ZIndex = 10,
+    }, canopy)
+    new("UIGradient", {
+        Rotation = 90,
+        Transparency = NumberSequence.new({ nkp(0, 1), nkp(1, 0.12) }),
+    }, canopyFade)
+
+    -- Clean ultra-sleek frosted top crystal highlight line (replaces chunky scalloped circles)
+    local frostTrim = new("Frame", {
+        Size = UDim2.new(1, -24, 0, 2),
+        Position = UDim2.fromOffset(12, 0),
+        BackgroundColor3 = UI.theme.snow,
+        BackgroundTransparency = 0.42,
+        BorderSizePixel = 0,
+        Active = false,
+        ZIndex = 44,
+    }, innerRoot)
+    new("UIGradient", {
+        Transparency = NumberSequence.new({ nkp(0, 1), nkp(0.25, 0.18), nkp(0.5, 0), nkp(0.75, 0.18), nkp(1, 1) }),
+    }, frostTrim)
+
+    -- Thin champagne horizon line + traveling shimmer spark beneath canopy
+    local horizon = new("Frame", {
+        Position = UDim2.fromOffset(0, CANOPY_H),
+        Size = UDim2.new(1, 0, 0, 1),
+        BackgroundColor3 = UI.theme.gold,
+        BackgroundTransparency = 0.72,
+        BorderSizePixel = 0,
+        Active = false,
+        ZIndex = 15,
+    }, innerRoot)
+    local hSpark = new("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0.2, 0, 0.5, 0),
+        Size = UDim2.fromOffset(140, 2),
+        BackgroundColor3 = UI.theme.goldHi,
+        BorderSizePixel = 0,
+        Active = false,
+        ZIndex = 16,
+    }, horizon)
+    new("UIGradient", { Transparency = NumberSequence.new({ nkp(0, 1), nkp(0.5, 0), nkp(1, 1) }) }, hSpark)
+
+    -- Two damped-physics chandelier ornaments tucked neatly at far edges
+    local pendulums = {}
+    for idx, xOff in ipairs({ COMPACT and 16 or 22, WIN_W - (COMPACT and 16 or 22) }) do
+        local len = (idx == 1) and (COMPACT and 36 or 48) or (COMPACT and 30 or 40)
+        local pivot = new("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0),
+            Position = UDim2.fromOffset(xOff, 0),
+            Size = UDim2.fromOffset(12, len),
+            BackgroundTransparency = 1,
+            Active = false,
+            ZIndex = 45,
+        }, innerRoot)
+        local wire = new("Frame", { AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.fromScale(0.5, 0), Size = UDim2.fromOffset(1, len - 9), BackgroundColor3 = UI.theme.gold, BackgroundTransparency = 0.3, BorderSizePixel = 0, Active = false }, pivot)
+        local jewel = new("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.new(0.5, 0, 0, len - 5),
+            Size = UDim2.fromOffset(9, 9),
+            Rotation = 45,
+            BackgroundColor3 = (idx == 1) and UI.theme.accent2 or UI.theme.accent,
+            BorderSizePixel = 0,
+            Active = false,
+        }, pivot)
+        local js = stroke(jewel, UI.theme.goldHi, 1.2, 0.1)
+        new("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.32, 0.32), Size = UDim2.fromOffset(2.5, 2.5), BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 0.35, BorderSizePixel = 0, Active = false }, jewel)
+        pendulums[idx] = { pivot = pivot, wire = wire, jewel = jewel, stroke = js, ang = 0, vel = 0 }
+    end
+
+    -- ── CANOPY BRANDING, SANTA HAT & INLINE SEARCH BAR ───────
+    local brandWord = new("TextLabel", {
+        Position = UDim2.fromOffset(COMPACT and 42 or 48, COMPACT and 26 or 34),
+        Size = UDim2.fromOffset(COMPACT and 62 or 78, COMPACT and 24 or 28),
+        BackgroundTransparency = 1,
+        Text = "KZM",
+        TextColor3 = UI.theme.white,
+        Font = Enum.Font.GothamBlack,
+        TextSize = COMPACT and 22 or 28,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        ZIndex = 12,
+    }, canopy)
+    local brandGrad = new("UIGradient", {}, brandWord)
+
+    -- Jaunty Santa Claus hat perched directly above KZM
+    local santaHat = makeSantaHat(canopy, COMPACT and 0.80 or 1.0, 14)
+    santaHat.Position = UDim2.fromOffset(COMPACT and 50 or 58, COMPACT and 31 or 40)
+
+    -- Clean "Noel" wordmark
+    local brandTag = new("TextLabel", {
+        Position = UDim2.fromOffset(COMPACT and 96 or 124, COMPACT and 31 or 41),
+        Size = UDim2.fromOffset(80, 18),
+        BackgroundTransparency = 1,
+        Text = "Noel",
+        TextColor3 = UI.theme.goldHi,
+        Font = Enum.Font.GothamMedium,
+        TextSize = COMPACT and 13 or 15,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        ZIndex = 12,
+    }, canopy)
+
+    local tabHead = new("TextLabel", {
+        Position = UDim2.fromOffset(COMPACT and 42 or 48, COMPACT and 50 or 64),
+        Size = UDim2.fromOffset(220, 22),
+        BackgroundTransparency = 1,
+        Text = "Main",
+        TextColor3 = UI.theme.text,
+        Font = Enum.Font.GothamBold,
+        TextSize = COMPACT and 16 or 20,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        ZIndex = 12,
+    }, canopy)
+
+    local countChip = new("Frame", {
+        Position = UDim2.fromOffset(COMPACT and 42 or 48, COMPACT and 73 or 92),
+        Size = UDim2.fromOffset(COMPACT and 144 or 164, COMPACT and 16 or 18),
+        BackgroundColor3 = UI.theme.elevated,
+        BackgroundTransparency = 0.25,
+        BorderSizePixel = 0,
+        ZIndex = 12,
+    }, canopy)
+    round(countChip)
+    local countStroke = stroke(countChip, UI.theme.gold, 0.9, 0.55)
+    local countLbl = new("TextLabel", {
+        Size = UDim2.fromScale(1, 1),
+        BackgroundTransparency = 1,
+        Text = xmasCountdown(),
+        TextColor3 = UI.theme.goldHi,
+        Font = Enum.Font.Code,
+        TextSize = COMPACT and 8 or 9,
+        ZIndex = 13,
+    }, countChip)
+
+    -- Right-side control cluster: inline Search Bar + separate Close button
+    local SRCH_W = COMPACT and 172 or 224
+    local CTRL_H = COMPACT and 28 or 32
+    local ctrlCluster = new("Frame", {
+        Name = "TopRightControls",
+        AnchorPoint = Vector2.new(1, 0),
+        Position = UDim2.new(1, COMPACT and -34 or -42, 0, COMPACT and 18 or 26),
+        Size = UDim2.fromOffset(SRCH_W + 8 + CTRL_H, CTRL_H),
+        BackgroundTransparency = 1,
+        Active = true,
+        ZIndex = 16,
+    }, canopy)
+
+    local searchBar = new("Frame", {
+        Name = "SearchBar",
+        Size = UDim2.fromOffset(SRCH_W, CTRL_H),
+        BackgroundColor3 = UI.theme.glass,
+        BackgroundTransparency = 0.14,
+        BorderSizePixel = 0,
+        Active = true,
+        ZIndex = 16,
+    }, ctrlCluster)
+    round(searchBar)
+    local searchStroke = stroke(searchBar, UI.theme.stroke, 1, 0.36)
+
+    local sIconHolder = new("Frame", {
+        AnchorPoint = Vector2.new(0, 0.5),
+        Position = UDim2.new(0, 10, 0.5, 0),
+        Size = UDim2.fromOffset(13, 13),
+        BackgroundTransparency = 1,
+        Active = false,
+        ZIndex = 17,
+    }, searchBar)
+    local _, sIconRingSt, sIconHandle = makeSearchIcon(sIconHolder, 12, UI.theme.dim, 17)
+
+    local searchBox = new("TextBox", {
+        Name = "SearchInput",
+        Position = UDim2.fromOffset(28, 0),
+        Size = UDim2.new(1, -54, 1, 0),
+        BackgroundTransparency = 1,
+        Text = "",
+        PlaceholderText = "Search...",
+        PlaceholderColor3 = UI.theme.dim,
+        TextColor3 = UI.theme.text,
+        Font = Enum.Font.GothamMedium,
+        TextSize = COMPACT and 11 or 12,
+        ClearTextOnFocus = false,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+        ZIndex = 17,
+    }, searchBar)
+
+    local searchClear = new("TextButton", {
+        AnchorPoint = Vector2.new(1, 0.5),
+        Position = UDim2.new(1, -5, 0.5, 0),
+        Size = UDim2.fromOffset(20, 20),
+        BackgroundColor3 = UI.theme.elevated,
+        BackgroundTransparency = 0.5,
+        Text = "×",
+        TextColor3 = UI.theme.dim,
+        Font = Enum.Font.GothamBold,
+        TextSize = 13,
+        AutoButtonColor = false,
+        Visible = false,
+        ZIndex = 18,
+    }, searchBar)
+    round(searchClear)
+
+    local btnClose = new("TextButton", {
+        Name = "CloseBtn",
+        AnchorPoint = Vector2.new(1, 0.5),
+        Position = UDim2.new(1, 0, 0.5, 0),
+        Size = UDim2.fromOffset(CTRL_H, CTRL_H),
+        BackgroundColor3 = UI.theme.glass,
+        BackgroundTransparency = 0.14,
+        Text = "×",
+        TextColor3 = UI.theme.text,
+        Font = Enum.Font.GothamBold,
+        TextSize = COMPACT and 15 or 16,
+        AutoButtonColor = false,
+        ZIndex = 17,
+    }, ctrlCluster)
+    round(btnClose)
+    local closeStroke = stroke(btnClose, UI.theme.stroke, 1, 0.36)
+    btnClose.MouseEnter:Connect(function()
+        if IS_TOUCH_ONLY then return end
+        tween(btnClose, 0.14, { BackgroundColor3 = UI.theme.accent2, BackgroundTransparency = 0.12, TextColor3 = UI.theme.white })
+        tween(closeStroke, 0.14, { Color = UI.theme.accent2, Transparency = 0.1 })
+    end)
+    btnClose.MouseLeave:Connect(function()
+        tween(btnClose, 0.14, { BackgroundColor3 = UI.theme.glass, BackgroundTransparency = 0.14, TextColor3 = UI.theme.text })
+        tween(closeStroke, 0.14, { Color = UI.theme.stroke, Transparency = 0.36 })
+    end)
+
+    searchBox.Focused:Connect(function()
+        tween(searchStroke, 0.16, { Color = UI.theme.gold, Transparency = 0.12 })
+        sIconRingSt.Color = UI.theme.goldHi
+        sIconHandle.BackgroundColor3 = UI.theme.goldHi
+    end)
+    searchBox.FocusLost:Connect(function()
+        tween(searchStroke, 0.16, { Color = UI.theme.stroke, Transparency = 0.36 })
+        sIconRingSt.Color = UI.theme.dim
+        sIconHandle.BackgroundColor3 = UI.theme.dim
+    end)
+
+    -- ── PANORAMIC STAGE: 3D HOLOGRAM + EMPTY TAB CONTAINERS ──
+    local stageY = CANOPY_H + 1
+    local stageH = WIN_H - stageY
+    local stage = new("Frame", {
+        Name = "PanoramicStage",
+        Position = UDim2.fromOffset(0, stageY),
+        Size = UDim2.new(1, 0, 0, stageH),
+        BackgroundTransparency = 1,
+        ClipsDescendants = true,
+        ZIndex = 4,
+    }, innerRoot)
+
+    -- Full-stage snowfall (off / gentle / blizzard)
+    local snowLayer = new("Frame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Active = false, ZIndex = 4 }, innerRoot)
+    local snowFlakes = {}
+    local N_SNOW = COMPACT and 32 or 44
+    for i = 1, N_SNOW do
+        local isBig = (i % 5 == 0)
+        local sz = isBig and (COMPACT and 7 or 9) or ((i % 2 == 0) and 3 or 2)
+        local f = isBig and makeSnowflake(snowLayer, sz, UI.theme.snow, 4, 0.5) or new("Frame", {
+            Size = UDim2.fromOffset(sz, sz),
+            BackgroundColor3 = (i % 7 == 0) and UI.theme.goldHi or UI.theme.snow,
+            BackgroundTransparency = 0.45,
+            BorderSizePixel = 0,
+            Active = false,
+            ZIndex = 4,
+        }, snowLayer)
+        if not isBig then round(f) end
+        snowFlakes[i] = {
+            f = f, big = isBig, x = math.random(), y = math.random(),
+            vy = 0.02 + (isBig and 0.024 or 0.015) + math.random() * 0.016,
+            sway = 0.006 + math.random() * 0.01, ph = math.random() * TAU,
+            rotSpd = (math.random() - 0.5) * 40, base = 0.25 + math.random() * 0.4,
+        }
+    end
+
+    -- Shared 3D Holiday Orrery layer (auto-hides once a tab has content)
+    local emptyLayer = new("Frame", {
+        Name = "EmptyStage3D",
+        Size = UDim2.fromScale(1, 1),
+        BackgroundTransparency = 1,
+        Active = false,
+        ZIndex = 5,
+    }, stage)
+
+    local orbitPad = new("TextButton", {
+        Name = "OrbitPad",
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0.5, 0, 0.40, 0),
+        Size = UDim2.fromOffset(COMPACT and 260 or 360, COMPACT and 200 or 270),
+        BackgroundTransparency = 1,
+        Text = "",
+        AutoButtonColor = false,
+        ZIndex = 6,
+    }, emptyLayer)
+
+    -- Smooth halo framing the 3D hologram
+    local holoHalo, holoRings = makeGlow(emptyLayer, UI.theme.auroraA, COMPACT and 220 or 310, 0.16, 5)
+    holoHalo.Position = UDim2.new(0.5, 0, 0.39, 0)
+
+    local floorRing = new("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0.5, 0, 0.39, COMPACT and 74 or 102),
+        Size = UDim2.fromOffset(COMPACT and 140 or 200, COMPACT and 24 or 32),
+        BackgroundTransparency = 1,
+        Active = false,
+        ZIndex = 6,
+    }, emptyLayer)
+    round(floorRing)
+    local floorStroke = stroke(floorRing, UI.theme.gold, 1, 0.62)
+
+    local edgeObjs = {}
+    for i = 1, NUM_EDGES do
+        edgeObjs[i] = new("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Size = UDim2.fromOffset(10, 1),
+            BackgroundColor3 = UI.theme.gold,
+            BackgroundTransparency = 0.85,
+            BorderSizePixel = 0,
+            Visible = false,
+            Active = false,
+            ZIndex = 9,
+        }, emptyLayer)
+    end
+
+    local ptObjs, ptState = {}, {}
+    local projX, projY, projD = table.create(NUM_PTS), table.create(NUM_PTS), table.create(NUM_PTS)
+    for i = 1, NUM_PTS do
+        local f = new("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Size = UDim2.fromOffset(3, 3),
+            BackgroundColor3 = UI.theme.snow,
+            BorderSizePixel = 0,
+            Active = false,
+            ZIndex = 12,
+        }, emptyLayer)
+        round(f)
+        local halo
+        if i % 5 == 0 then
+            halo = new("Frame", {
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.fromScale(0.5, 0.5),
+                Size = UDim2.fromScale(2.8, 2.8),
+                BackgroundColor3 = UI.theme.gold,
+                BackgroundTransparency = 0.80,
+                BorderSizePixel = 0,
+                Active = false,
+                ZIndex = 11,
+            }, f)
+            round(halo)
+        end
+        ptObjs[i] = { f = f, h = halo }
+        ptState[i] = { x = 0, y = 0, z = 0, tx = 0, ty = 0, tz = 0, col = UI.theme.snow, tcol = UI.theme.snow, sz = 3.5, tsz = 3.5, hero = false }
+    end
+
+    local function tagToColor(tag, T)
+        if tag == "gold" then return T.gold
+        elseif tag == "goldHi" then return T.goldHi
+        elseif tag == "auroraA" then return T.auroraA
+        elseif tag == "auroraB" then return T.auroraB
+        elseif tag == "auroraC" then return T.auroraC
+        elseif tag == "accent2" then return T.accent2
+        elseif tag == "ice" then return T.ice
+        elseif tag == "white" then return T.white
+        else return T.snow end
+    end
+
+    local rotY, rotX, velY, velX = 0.35, -0.22, 0, 0
+    local morphBurst = 0
+    local orbiting, orbIn, orbLast = false, nil, nil
+
+    orbitPad.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            orbiting, orbIn, orbLast = true, i, i.Position
+        end
+    end)
+    track(UserInputService.InputChanged:Connect(function(i)
+        if not orbiting then return end
+        local isM = i.UserInputType == Enum.UserInputType.MouseMovement
+        local isT = i.UserInputType == Enum.UserInputType.Touch and i == orbIn
+        if not (isM or isT) then return end
+        local d = i.Position - orbLast
+        orbLast = i.Position
+        velY = d.X * 0.015
+        velX = d.Y * 0.012
+        rotY = rotY + velY
+        rotX = math.clamp(rotX + velX, -1.08, 1.08)
+    end))
+    track(UserInputService.InputEnded:Connect(function(i)
+        if orbiting and (i.UserInputType == Enum.UserInputType.MouseButton1 or i == orbIn) then
+            orbiting = false
+        end
+    end))
+
+    -- Top-left sculpture metadata (right-side Drag/Ctrl+K hints completely removed!)
+    local metaTL = new("TextLabel", {
+        Position = UDim2.fromOffset(COMPACT and 20 or 32, COMPACT and 10 or 18),
+        Size = UDim2.fromOffset(220, 30),
+        BackgroundTransparency = 1,
+        Text = "SCULPTURE  •  TREE\nVERTICES   •  136 LIVE",
+        TextColor3 = UI.theme.dim,
+        Font = Enum.Font.Code,
+        TextSize = COMPACT and 9 or 10,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextYAlignment = Enum.TextYAlignment.Top,
+        Active = false,
+        ZIndex = 7,
+    }, emptyLayer)
+
+    -- Crisp nameplate beneath the 3D hologram
+    local plateTitle = new("TextLabel", {
+        AnchorPoint = Vector2.new(0.5, 1),
+        Position = UDim2.new(0.5, 0, 1, -(DOCK_H + (COMPACT and 40 or 50))),
+        Size = UDim2.fromOffset(380, 20),
+        BackgroundTransparency = 1,
+        Text = "MAIN  •  SPIRAL EVERGREEN ORRERY",
+        TextColor3 = UI.theme.text,
+        Font = Enum.Font.GothamBold,
+        TextSize = COMPACT and 11 or 12,
+        Active = false,
+        ZIndex = 7,
+    }, emptyLayer)
+    local plateSub = new("TextLabel", {
+        AnchorPoint = Vector2.new(0.5, 1),
+        Position = UDim2.new(0.5, 0, 1, -(DOCK_H + (COMPACT and 24 or 32))),
+        Size = UDim2.fromOffset(440, 16),
+        BackgroundTransparency = 1,
+        Text = "Empty canvas  •  attach elements via UI.scrolls[\"Main\"]",
+        TextColor3 = UI.theme.dim,
+        Font = Enum.Font.GothamMedium,
+        TextSize = COMPACT and 10 or 11,
+        Active = false,
+        ZIndex = 7,
+    }, emptyLayer)
+
+    -- Player Identity & FPS pill (bottom-left on desktop)
+    local pChip = new("Frame", {
+        AnchorPoint = Vector2.new(0, 1),
+        Position = UDim2.new(0, 24, 1, -(DOCK_H + 24)),
+        Size = UDim2.fromOffset(162, 34),
+        BackgroundColor3 = UI.theme.glass,
+        BackgroundTransparency = 0.25,
+        BorderSizePixel = 0,
+        Visible = not COMPACT,
+        ZIndex = 12,
+    }, stage)
+    round(pChip)
+    local pStroke = stroke(pChip, UI.theme.stroke, 1, 0.52)
+    local avatar = new("ImageLabel", { AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 5, 0.5, 0), Size = UDim2.fromOffset(24, 24), BackgroundColor3 = UI.theme.elevated, BorderSizePixel = 0, Image = "", ZIndex = 13 }, pChip)
+    round(avatar)
+    new("TextLabel", { Position = UDim2.fromOffset(35, 4), Size = UDim2.new(1, -42, 0, 13), BackgroundTransparency = 1, Text = LocalPlayer.DisplayName, TextColor3 = UI.theme.text, Font = Enum.Font.GothamBold, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 13 }, pChip)
+    local perfLbl = new("TextLabel", { Position = UDim2.fromOffset(35, 17), Size = UDim2.new(1, -42, 0, 12), BackgroundTransparency = 1, Text = "-- fps", TextColor3 = UI.theme.dim, Font = Enum.Font.Code, TextSize = 9, TextXAlignment = Enum.TextXAlignment.Left, ZIndex = 13 }, pChip)
+    task.spawn(function()
+        local ok, img = pcall(function()
+            return Players:GetUserThumbnailAsync(LocalPlayer.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100)
+        end)
+        if ok and img and avatar.Parent then avatar.Image = img end
+    end)
+
+    -- Harmonic chime visualizer & theme badge (bottom-right on desktop)
+    local vizHolder = new("Frame", {
+        AnchorPoint = Vector2.new(1, 1),
+        Position = UDim2.new(1, -24, 1, -(DOCK_H + 28)),
+        Size = UDim2.fromOffset(116, 26),
+        BackgroundTransparency = 1,
+        Visible = not COMPACT,
+        Active = false,
+        ZIndex = 12,
+    }, stage)
+    local vizBars = {}
+    for i = 1, 10 do
+        vizBars[i] = new("Frame", { AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0, 62 + i * 5, 0, 13), Size = UDim2.fromOffset(2, 5), BackgroundColor3 = UI.theme.gold, BackgroundTransparency = 0.25, BorderSizePixel = 0, Active = false, ZIndex = 12 }, vizHolder)
+        round(vizBars[i])
+    end
+    local themeReadout = new("TextLabel", {
+        AnchorPoint = Vector2.new(1, 1),
+        Position = UDim2.fromScale(1, 1),
+        Size = UDim2.fromOffset(116, 11),
+        BackgroundTransparency = 1,
+        Text = UI.theme.label .. "  •  " .. UI.snowMode:upper(),
+        TextColor3 = UI.theme.dim,
+        Font = Enum.Font.Code,
+        TextSize = 8,
+        TextXAlignment = Enum.TextXAlignment.Right,
+        Active = false,
+        ZIndex = 12,
+    }, vizHolder)
+
+    -- ── EMPTY TAB CONTAINERS + LIVE SEARCH FILTERING ─────────
+    local origVis = setmetatable({}, { __mode = "k" })
+
+    local function tabHasContent(name)
+        local sf = UI.scrolls[name]
+        if not sf then return false end
+        for _, ch in ipairs(sf:GetChildren()) do
+            if ch:IsA("GuiObject") then return true end
+        end
+        return false
+    end
+
+    local function elementMatchesQuery(obj, ql)
+        if string.find(string.lower(obj.Name), ql, 1, true) then return true end
+        if (obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox")) and string.find(string.lower(obj.Text), ql, 1, true) then
+            return true
+        end
+        for _, d in ipairs(obj:GetDescendants()) do
+            if (d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox")) and d.Text ~= "" then
+                if string.find(string.lower(d.Text), ql, 1, true) then return true end
+            end
+        end
+        return false
+    end
+
+    local function applySearchFilter(name, query)
+        local sf = UI.scrolls[name]
+        if not sf then return 0 end
+        local ql = string.lower(tostring(query or "")):match("^%s*(.-)%s*$")
+        local matches = 0
+        for _, ch in ipairs(sf:GetChildren()) do
+            if ch:IsA("GuiObject") then
+                if origVis[ch] == nil then origVis[ch] = ch.Visible end
+                if ql == "" then
+                    ch.Visible = origVis[ch]
+                    if ch.Visible then matches = matches + 1 end
+                else
+                    local ok = elementMatchesQuery(ch, ql)
+                    ch.Visible = ok
+                    if ok then matches = matches + 1 end
+                end
+            end
+        end
+        return matches
+    end
+
+    local function syncEmptyStage()
+        local has = tabHasContent(currentTab)
+        emptyLayer.Visible = not has
+        if not has then
+            if UI.searchQuery ~= "" then
+                plateSub.Text = string.format("No elements matching \"%s\" in %s", UI.searchQuery, currentTab)
+            else
+                plateSub.Text = string.format("Empty canvas  •  attach elements via UI.scrolls[\"%s\"]", currentTab)
+            end
+        end
+    end
+
+    function UI.setSearch(q)
+        UI.searchQuery = tostring(q or "")
+        if searchBox.Text ~= UI.searchQuery then searchBox.Text = UI.searchQuery end
+        searchClear.Visible = (#UI.searchQuery > 0)
+        applySearchFilter(currentTab, UI.searchQuery)
+        syncEmptyStage()
+        if type(UI.onSearch) == "function" then
+            pcall(UI.onSearch, UI.searchQuery, currentTab)
+        end
+    end
+
+    track(searchBox:GetPropertyChangedSignal("Text"):Connect(function()
+        UI.searchQuery = searchBox.Text
+        searchClear.Visible = (#UI.searchQuery > 0)
+        applySearchFilter(currentTab, UI.searchQuery)
+        syncEmptyStage()
+        if type(UI.onSearch) == "function" then
+            pcall(UI.onSearch, UI.searchQuery, currentTab)
+        end
+    end))
+    searchClear.Activated:Connect(function()
+        UI.setSearch("")
+        task.defer(function() if searchBox.Parent then searchBox:CaptureFocus() end end)
+    end)
+
+    for _, name in ipairs(UI.tabNames) do
+        local f = new("Frame", {
+            Name = name,
+            Size = UDim2.new(1, 0, 1, -(DOCK_H + 18)),
+            BackgroundTransparency = 1,
+            Visible = false,
+            ZIndex = 8,
+        }, stage)
+        UI.tabs[name] = f
+        local sf = new("ScrollingFrame", {
+            Name = "Scroll",
+            Size = UDim2.fromScale(1, 1),
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            ScrollBarThickness = COMPACT and 4 or 3,
+            ScrollBarImageColor3 = UI.theme.gold,
+            ScrollBarImageTransparency = 0.25,
+            ScrollingDirection = Enum.ScrollingDirection.Y,
+            CanvasSize = UDim2.fromOffset(0, 0),
+            AutomaticCanvasSize = Enum.AutomaticSize.Y,
+            ZIndex = 9,
+        }, f)
+        new("UIListLayout", { Padding = UDim.new(0, 6), HorizontalAlignment = Enum.HorizontalAlignment.Center, SortOrder = Enum.SortOrder.LayoutOrder }, sf)
+        new("UIPadding", { PaddingTop = UDim.new(0, 12), PaddingBottom = UDim.new(0, 18), PaddingLeft = UDim.new(0, 24), PaddingRight = UDim.new(0, 24) }, sf)
+        UI.scrolls[name] = sf
+        track(sf.ChildAdded:Connect(function()
+            if UI.searchQuery ~= "" and name == currentTab then
+                task.defer(function() applySearchFilter(name, UI.searchQuery) end)
+            end
+            syncEmptyStage()
+        end))
+        track(sf.ChildRemoved:Connect(syncEmptyStage))
+    end
+
+    -- ── FLOATING BOTTOM MAGNIFICATION DOCK ───────────────────
+    local SLOT_W = COMPACT and 42 or 48
+    local DOCK_ITEMS = #UI.tabNames
+    local DOCK_W = DOCK_ITEMS * SLOT_W + (COMPACT and 100 or 116)
+    local dock = new("Frame", {
+        Name = "GlassDock",
+        AnchorPoint = Vector2.new(0.5, 1),
+        Position = UDim2.new(0.5, 0, 1, -(COMPACT and 10 or 14)),
+        Size = UDim2.fromOffset(DOCK_W, DOCK_H),
+        BackgroundColor3 = UI.theme.glass,
+        BackgroundTransparency = 0.10,
+        BorderSizePixel = 0,
+        Active = true,
+        ZIndex = 24,
+    }, innerRoot)
+    corner(dock, COMPACT and 16 or 20)
+    local dockStroke = stroke(dock, UI.theme.gold, 1.1, 0.58)
+    new("Frame", { Size = UDim2.new(1, -24, 0, 1), Position = UDim2.fromOffset(12, 1), BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 0.80, BorderSizePixel = 0, Active = false, ZIndex = 25 }, dock)
+
+    local dockUnderline = new("Frame", {
+        AnchorPoint = Vector2.new(0.5, 1),
+        Position = UDim2.new(0, 12 + SLOT_W * 0.5, 1, -5),
+        Size = UDim2.fromOffset(16, 2.5),
+        BackgroundColor3 = UI.theme.goldHi,
+        BorderSizePixel = 0,
+        ZIndex = 27,
+    }, dock)
+    round(dockUnderline)
+
+    local dockTip = new("Frame", {
+        AnchorPoint = Vector2.new(0.5, 1),
+        Position = UDim2.new(0.5, 0, 0, -8),
+        Size = UDim2.fromOffset(74, 20),
+        BackgroundColor3 = UI.theme.elevated,
+        BackgroundTransparency = 0.08,
+        BorderSizePixel = 0,
+        Visible = false,
+        Active = false,
+        ZIndex = 35,
+    }, dock)
+    round(dockTip)
+    local tipStroke = stroke(dockTip, UI.theme.gold, 1, 0.45)
+    local tipLbl = new("TextLabel", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "", TextColor3 = UI.theme.text, Font = Enum.Font.GothamBold, TextSize = 10, ZIndex = 36 }, dockTip)
+
+    local tipToken = 0
+    local function showTip(txt, cx, w)
+        tipToken = tipToken + 1
+        local tok = tipToken
+        tipLbl.Text = txt
+        dockTip.Size = UDim2.fromOffset(w or math.max(54, #txt * 8 + 22), 20)
+        dockTip.Position = UDim2.new(0, cx, 0, -10)
+        dockTip.Visible = true
+        if IS_TOUCH_ONLY then
+            task.delay(1.15, function()
+                if tipToken == tok and dockTip.Parent then dockTip.Visible = false end
+            end)
+        end
+    end
+
+    local dockEntries, hoveredDockIdx = {}, nil
+    for idx, name in ipairs(UI.tabNames) do
+        local cx = 12 + (idx - 0.5) * SLOT_W
+        local btn = new("TextButton", {
+            Name = name,
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.new(0, cx, 0.5, -2),
+            Size = UDim2.fromOffset(SLOT_W - 6, DOCK_H - 12),
+            BackgroundTransparency = 1,
+            Text = "",
+            AutoButtonColor = false,
+            ZIndex = 26,
+        }, dock)
+        local tile = new("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromScale(0.5, 0.5),
+            Size = UDim2.fromOffset(COMPACT and 30 or 34, COMPACT and 30 or 34),
+            BackgroundColor3 = UI.theme.elevated,
+            BackgroundTransparency = 0.38,
+            BorderSizePixel = 0,
+            Active = false,
+            ZIndex = 26,
+        }, btn)
+        corner(tile, 10)
+        local tStroke = stroke(tile, UI.theme.stroke, 1, 0.55)
+        local tScale = new("UIScale", {}, tile)
+        local glyph, recolorGlyph = makeDockIcon(tile, name, UI.theme.dim, 28)
+
+        dockEntries[idx] = { name = name, idx = idx, cx = cx, btn = btn, tile = tile, stroke = tStroke, scale = tScale, glyph = glyph, recolor = recolorGlyph, curS = 1, curY = 0 }
+        btn.MouseEnter:Connect(function()
+            if IS_TOUCH_ONLY then return end
+            hoveredDockIdx = idx
+            showTip(name, cx)
+        end)
+        btn.MouseLeave:Connect(function()
+            if hoveredDockIdx == idx then hoveredDockIdx = nil; dockTip.Visible = false end
+        end)
+        btn.Activated:Connect(function()
+            UI.switchTab(name)
+            if IS_TOUCH_ONLY then showTip(name, cx) end
+        end)
+    end
+
+    local divX = 12 + DOCK_ITEMS * SLOT_W + 6
+    new("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0, divX, 0.5, 0), Size = UDim2.fromOffset(1, DOCK_H - 22), BackgroundColor3 = UI.theme.stroke, BackgroundTransparency = 0.45, BorderSizePixel = 0, ZIndex = 26 }, dock)
+
+    local themeBtnX = divX + (COMPACT and 24 or 28)
+    local themeBtn = new("TextButton", {
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0, themeBtnX, 0.5, -1),
+        Size = UDim2.fromOffset(COMPACT and 28 or 32, COMPACT and 28 or 32),
+        BackgroundColor3 = UI.theme.elevated,
+        BackgroundTransparency = 0.25,
+        Text = "",
+        AutoButtonColor = false,
+        ZIndex = 26,
+    }, dock)
+    round(themeBtn)
+    local themeBtnSt = stroke(themeBtn, UI.theme.gold, 1.2, 0.25)
+    local swatchA = new("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(14, 14), BackgroundColor3 = UI.theme.auroraA, BorderSizePixel = 0, Active = false, ZIndex = 27 }, themeBtn)
+    round(swatchA)
+    local swatchB = new("UIGradient", { Rotation = 45 }, swatchA)
+    themeBtn.MouseEnter:Connect(function()
+        if IS_TOUCH_ONLY then return end
+        showTip("Theme: " .. UI.theme.label, themeBtnX, 118)
+        tween(swatchA, 0.2, { Size = UDim2.fromOffset(17, 17) }, Enum.EasingStyle.Back)
+    end)
+    themeBtn.MouseLeave:Connect(function()
+        dockTip.Visible = false
+        tween(swatchA, 0.18, { Size = UDim2.fromOffset(14, 14) })
+    end)
+
+    local snowBtnX = divX + (COMPACT and 58 or 68)
+    local snowBtn = new("TextButton", {
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0, snowBtnX, 0.5, -1),
+        Size = UDim2.fromOffset(COMPACT and 28 or 32, COMPACT and 28 or 32),
+        BackgroundColor3 = UI.theme.elevated,
+        BackgroundTransparency = 0.25,
+        Text = "",
+        AutoButtonColor = false,
+        ZIndex = 26,
+    }, dock)
+    round(snowBtn)
+    local snowBtnSt = stroke(snowBtn, UI.theme.ice, 1.1, 0.4)
+    local snowGlyph = makeSnowflake(snowBtn, 15, UI.theme.ice, 27, 0)
+    snowBtn.MouseEnter:Connect(function()
+        if IS_TOUCH_ONLY then return end
+        showTip("Snow: " .. UI.snowMode:upper(), snowBtnX, 106)
+    end)
+    snowBtn.MouseLeave:Connect(function() dockTip.Visible = false end)
+
+    -- Sculpted rotating glass rim
+    local rim = new("Frame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Active = false, ZIndex = 48 }, window)
+    local rimCorner = corner(rim, RADIUS)
+    local rimStroke = stroke(rim, UI.theme.white, 1.5, 0.1)
+    local rimGrad = new("UIGradient", { Transparency = NumberSequence.new({ nkp(0, 0.05), nkp(0.5, 0.62), nkp(1, 0.05) }) }, rimStroke)
+
+    -- ── MODEL TARGETS & TAB SWITCHING ────────────────────────
+    local function loadModelTargets(name)
+        local m = MODELS[name] or MODELS.Main
+        local T = UI.theme
+        for i = 1, NUM_PTS do
+            local p = m.pts[i]
+            local s = ptState[i]
+            s.tx, s.ty, s.tz = p.x, p.y, p.z
+            s.tsz = p.sz
+            s.hero = p.hero
+            s.tcol = tagToColor(p.tag, T)
+        end
+        morphBurst = 0.28
+        metaTL.Text = string.format("SCULPTURE  •  %s\nVERTICES   •  %d LIVE", m.code, NUM_PTS)
+        plateTitle.Text = string.format("%s  •  %s", m.title, string.upper(m.sub))
+    end
+
+    function UI.switchTab(name)
+        if not UI.tabs[name] then return end
+        local T = UI.theme
+        local tc = TAB_COLORS(T)
+        local changed = currentTab ~= name
+        currentTab = name
+        local activeCol = tc[name] or T.gold
+        tabHead.Text = name
+        for _, n in ipairs(UI.tabNames) do
+            local f = UI.tabs[n]
+            if n == name then
+                f.Visible = true
+                if changed then
+                    f.Position = UDim2.fromOffset(0, 12)
+                    tween(f, 0.28, { Position = UDim2.fromOffset(0, 0) })
+                end
+            else
+                f.Visible = false
+            end
+        end
+        for _, de in ipairs(dockEntries) do
+            local on = (de.name == name)
+            local col = tc[de.name] or T.gold
+            de.recolor(on and col or T.dim)
+            tween(de.stroke, 0.18, { Color = on and col or T.stroke, Transparency = on and 0.12 or 0.58 })
+            tween(de.tile, 0.18, { BackgroundTransparency = on and 0.12 or 0.42 })
+            if on then
+                tween(dockUnderline, 0.36, { Position = UDim2.new(0, de.cx, 1, -5), BackgroundColor3 = col }, Enum.EasingStyle.Back)
+            end
+        end
+        tween(floorStroke, 0.35, { Color = activeCol })
+        recolorGlow(holoRings, activeCol)
+        loadModelTargets(name)
+        applySearchFilter(name, UI.searchQuery)
+        syncEmptyStage()
+    end
+
+    -- ── LIVE THEME / SNOW / AURORA / SHAKE API ───────────────
+    local function refreshReadout()
+        themeReadout.Text = UI.theme.label .. "  •  " .. UI.snowMode:upper()
+    end
+
+    function UI.setTheme(name)
+        local key = tostring(name or ""):lower()
+        if not THEMES[key] then return end
+        UI.themeName = key
+        UI.theme = THEMES[key]
+        for _, fn in ipairs(themeListeners) do pcall(fn, UI.theme, key, false) end
+        UI.switchTab(currentTab)
+        refreshReadout()
+    end
+
+    function UI.setSnow(mode)
+        if type(mode) == "boolean" then
+            UI.snowMode = mode and "gentle" or "off"
+        elseif mode == "off" or mode == "gentle" or mode == "blizzard" then
+            UI.snowMode = mode
+        end
+        snowLayer.Visible = (UI.snowMode ~= "off")
+        snowBtnSt.Transparency = (UI.snowMode == "off") and 0.75 or ((UI.snowMode == "blizzard") and 0.02 or 0.35)
+        refreshReadout()
+    end
+
+    function UI.setAurora(on)
+        UI.auroraOn = on and true or false
+        auroraHolder.Visible = UI.auroraOn
+    end
+
+    function UI.setSpin(on)
+        UI.spinOn = on and true or false
+    end
+
+    -- Pre-allocated chime ripple frame for zero-GC UI.shake()
+    local shakeRipple = new("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0.5, 0, 0.39, 0),
+        Size = UDim2.fromOffset(24, 24),
+        BackgroundTransparency = 1,
+        Visible = false,
+        Active = false,
+        ZIndex = 15,
+    }, emptyLayer)
+    round(shakeRipple)
+    local shakeRipSt = stroke(shakeRipple, UI.theme.goldHi, 2.2, 1)
+
+    function UI.shake()
+        shakeAmp = 12
+        for _, pd in ipairs(pendulums) do pd.vel = pd.vel + (math.random() > 0.5 and 1 or -1) * 18 end
+        morphBurst = 0.42
+        velY = velY + 0.16
+        if UI.snowMode ~= "blizzard" then
+            local prev = UI.snowMode
+            UI.setSnow("blizzard")
+            task.delay(2.6, function()
+                if UI.alive and UI.snowMode == "blizzard" then UI.setSnow(prev) end
+            end)
+        end
+        shakeRipple.Visible = true
+        shakeRipple.Size = UDim2.fromOffset(24, 24)
+        shakeRipSt.Color = UI.theme.goldHi
+        shakeRipSt.Transparency = 0.1
+        shakeRipSt.Thickness = 2.2
+        tween(shakeRipple, 0.68, { Size = UDim2.fromOffset(COMPACT and 260 or 380, COMPACT and 260 or 380) })
+        tween(shakeRipSt, 0.68, { Transparency = 1, Thickness = 0.4 })
+        task.delay(0.70, function() if shakeRipple.Parent then shakeRipple.Visible = false end end)
+    end
+
+    themeBtn.Activated:Connect(function()
+        local idx = 1
+        for i, n in ipairs(THEME_ORDER) do if n == UI.themeName then idx = i; break end end
+        local nextT = THEME_ORDER[(idx % #THEME_ORDER) + 1]
+        UI.setTheme(nextT)
+        if IS_TOUCH_ONLY then showTip("Theme: " .. THEMES[nextT].label, themeBtnX, 118) end
+        UI.notify("Theme Switched", THEMES[nextT].label .. " palette active.", UI.theme.gold, 2.2)
+    end)
+    snowBtn.Activated:Connect(function()
+        local nextM = (UI.snowMode == "gentle") and "blizzard" or ((UI.snowMode == "blizzard") and "off" or "gentle")
+        UI.setSnow(nextM)
+        showTip("Snow: " .. nextM:upper(), snowBtnX, 106)
+    end)
+
+    bindTheme(function(T)
+        window.BackgroundColor3 = T.base
+        baseGrad.Color = ColorSequence.new({ kp(0, T.elevated), kp(0.45, T.base), kp(1, T.skyTop) })
+        recolorGlow(g1r, T.auroraA); recolorGlow(g2r, T.auroraB); recolorGlow(csR, T.gold)
+        canopy.BackgroundColor3 = T.skyTop
+        skyGrad.Color = ColorSequence.new({ kp(0, T.skyTop), kp(1, T.skyBot) })
+        canopyFade.BackgroundColor3 = T.base
+        frostTrim.BackgroundColor3 = T.snow
+        horizon.BackgroundColor3 = T.gold
+        hSpark.BackgroundColor3 = T.goldHi
+        brandGrad.Color = ColorSequence.new({ kp(0, T.snow), kp(0.5, T.goldHi), kp(1, T.snow) })
+        brandTag.TextColor3 = T.goldHi
+        tabHead.TextColor3 = T.text
+        countChip.BackgroundColor3 = T.elevated
+        countStroke.Color = T.gold
+        countLbl.TextColor3 = T.goldHi
+        searchBar.BackgroundColor3 = T.glass
+        searchStroke.Color = searchBox:IsFocused() and T.gold or T.stroke
+        searchBox.TextColor3 = T.text
+        searchBox.PlaceholderColor3 = T.dim
+        searchClear.BackgroundColor3 = T.elevated
+        searchClear.TextColor3 = T.dim
+        btnClose.BackgroundColor3 = T.glass
+        btnClose.TextColor3 = T.text
+        closeStroke.Color = T.stroke
+        pChip.BackgroundColor3 = T.glass
+        pStroke.Color = T.stroke
+        dock.BackgroundColor3 = T.glass
+        dockStroke.Color = T.gold
+        dockTip.BackgroundColor3 = T.elevated
+        tipStroke.Color = T.gold
+        tipLbl.TextColor3 = T.text
+        themeBtn.BackgroundColor3 = T.elevated
+        themeBtnSt.Color = T.gold
+        swatchA.BackgroundColor3 = T.white
+        swatchB.Color = ColorSequence.new({ kp(0, T.auroraA), kp(0.5, T.gold), kp(1, T.accent2) })
+        snowBtn.BackgroundColor3 = T.elevated
+        snowBtnSt.Color = T.ice
+        for i, ab in ipairs(auroraBands) do
+            local col = (i == 1 and T.auroraA) or (i == 2 and T.auroraB) or (i == 3 and T.auroraC) or T.auroraA
+            ab.f.BackgroundColor3 = col
+            ab.g.Color = ColorSequence.new({ kp(0, col), kp(1, T.auroraB) })
+        end
+        for _, b in ipairs(skyPolBars) do b.BackgroundColor3 = T.goldHi end
+        for layer = 1, 3 do
+            for _, tp in ipairs(forestLayers[layer]) do
+                for _, sq in ipairs(tp) do sq.BackgroundColor3 = T["forest" .. layer] end
+            end
+        end
+        recolorSleigh(T)
+        pendulums[1].jewel.BackgroundColor3 = T.accent2
+        pendulums[2].jewel.BackgroundColor3 = T.accent
+        for _, pd in ipairs(pendulums) do
+            pd.wire.BackgroundColor3 = T.gold
+            pd.stroke.Color = T.goldHi
+        end
+        for i, vb in ipairs(vizBars) do vb.BackgroundColor3 = (i % 2 == 0) and T.gold or T.auroraA end
+        metaTL.TextColor3 = T.dim
+        plateTitle.TextColor3 = T.text
+        plateSub.TextColor3 = T.dim
+        themeReadout.TextColor3 = T.dim
+        rimGrad.Color = ColorSequence.new({
+            kp(0, T.goldHi), kp(0.28, T.auroraA), kp(0.56, T.auroraB), kp(0.80, T.accent2), kp(1, T.goldHi),
+        })
+    end)
+
+    -- ── WINDOW DRAG (CANOPY) — IGNORES SEARCH BAR & CLOSE BTN ─
+    do
+        local dragging, dIn, dStart, pStart, lastX = false, nil, nil, nil, 0
+        local function inCtrl(pos)
+            local ap, as = ctrlCluster.AbsolutePosition, ctrlCluster.AbsoluteSize
+            return pos.X >= ap.X - 4 and pos.X <= ap.X + as.X + 4 and pos.Y >= ap.Y - 4 and pos.Y <= ap.Y + as.Y + 4
+        end
+        canopy.InputBegan:Connect(function(i)
+            if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+                if not animSettled or inCtrl(i.Position) or searchBox:IsFocused() then return end
+                dragging, dIn, dStart, pStart, lastX = true, i, i.Position, window.Position, i.Position.X
+            end
+        end)
+        track(UserInputService.InputChanged:Connect(function(i)
+            if not dragging then return end
+            local isM = i.UserInputType == Enum.UserInputType.MouseMovement
+            local isT = i.UserInputType == Enum.UserInputType.Touch and i == dIn
+            if not (isM or isT) then return end
+            local d = i.Position - dStart
+            winDragVelX = winDragVelX + math.clamp((lastX - i.Position.X) * 0.45, -24, 24)
+            lastX = i.Position.X
+            window.Position = UDim2.new(pStart.X.Scale, pStart.X.Offset + d.X, pStart.Y.Scale, pStart.Y.Offset + d.Y)
+        end))
+        track(UserInputService.InputEnded:Connect(function(i)
+            if dragging and (i.UserInputType == Enum.UserInputType.MouseButton1 or i == dIn) then
+                dragging = false
+                restPos = window.Position
+                ENV.KZM_OBS_WINPOS = { restPos.X.Scale, restPos.X.Offset, restPos.Y.Scale, restPos.Y.Offset }
+            end
+        end))
+    end
+
+    -- ── EXTERNAL TOGGLE: MAGNETIC CRYSTAL COMPASS PRISM ──────
+    local PRISM_SZ = COMPACT and 52 or 58
+    local prism = new("TextButton", {
+        Name = "CrystalKey",
+        Size = UDim2.fromOffset(PRISM_SZ, PRISM_SZ),
+        Position = UDim2.new(0, 12, 0.5, -PRISM_SZ / 2),
+        BackgroundTransparency = 1,
+        Text = "",
+        AutoButtonColor = false,
+        Visible = false,
+        ZIndex = 230,
+    }, screenGui)
+    if type(ENV.KZM_OBS_KEYPOS) == "table" and #ENV.KZM_OBS_KEYPOS == 4 then
+        local kp2 = ENV.KZM_OBS_KEYPOS
+        prism.Position = UDim2.new(kp2[1], kp2[2], kp2[3], kp2[4])
+    end
+    local pPivot = new("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Active = false, ZIndex = 231 }, prism)
+    local pScale = new("UIScale", { Scale = 0 }, pPivot)
+    local _, pHaloRings = makeGlow(pPivot, UI.theme.auroraA, COMPACT and 84 or 96, 0.22, 230)
+
+    local tickRing = new("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(PRISM_SZ, PRISM_SZ), BackgroundTransparency = 1, Active = false, ZIndex = 231 }, pPivot)
+    local radTick = PRISM_SZ * 0.44
+    for i = 0, 11 do
+        local a = i * TAU / 12
+        new("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.new(0.5, math.cos(a) * radTick, 0.5, math.sin(a) * radTick),
+            Size = UDim2.fromOffset((i % 3 == 0) and 6 or 3, 1.5),
+            Rotation = math.deg(a),
+            BackgroundColor3 = (i % 3 == 0) and UI.theme.goldHi or UI.theme.dim,
+            BorderSizePixel = 0,
+            Active = false,
+            ZIndex = 232,
+        }, tickRing)
+    end
+
+    local gemSz = COMPACT and 32 or 36
+    local gemA = new("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(gemSz, gemSz), BackgroundColor3 = UI.theme.base, BorderSizePixel = 0, Active = false, ZIndex = 233 }, pPivot)
+    corner(gemA, 8)
+    local gemASt = stroke(gemA, UI.theme.goldHi, 1.6, 0.1)
+    local gemB = new("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(gemSz, gemSz), Rotation = 45, BackgroundColor3 = UI.theme.glass, BorderSizePixel = 0, Active = false, ZIndex = 232 }, pPivot)
+    corner(gemB, 8)
+    local gemBSt = stroke(gemB, UI.theme.auroraA, 1.4, 0.18)
+    local pStar, pStarBars = makePolaris(pPivot, COMPACT and 19 or 22, UI.theme.goldHi, 235)
+    bindTheme(function(T)
+        recolorGlow(pHaloRings, T.auroraA)
+        gemA.BackgroundColor3 = T.base; gemASt.Color = T.goldHi
+        gemB.BackgroundColor3 = T.glass; gemBSt.Color = T.auroraA
+        for _, b in ipairs(pStarBars) do b.BackgroundColor3 = T.goldHi end
+    end)
+
+    local function prismCenter()
+        local p = prism.Position
+        return UDim2.new(p.X.Scale, p.X.Offset + PRISM_SZ / 2, p.Y.Scale, p.Y.Offset + PRISM_SZ / 2)
+    end
+
+    local function applyWinAnim(s)
+        local sc = baseScale()
+        local s1 = math.clamp(s, 0, 1)
+        winScale.Scale = sc * (0.86 + 0.14 * s1)
+        local wf = 1 - (1 - math.clamp(s / 0.78, 0, 1)) ^ 3
+        local hf = 1 - (1 - math.clamp((s - 0.05) / 0.78, 0, 1)) ^ 3
+        window.Size = UDim2.fromOffset(PRISM_SZ / sc + (WIN_W - PRISM_SZ / sc) * wf, PRISM_SZ / sc + (WIN_H - PRISM_SZ / sc) * hf)
+        local r = RADIUS + (30 - RADIUS) * (1 - wf)
+        winCorner.CornerRadius = UDim.new(0, math.max(r, 4))
+        rimCorner.CornerRadius = UDim.new(0, math.max(r, 4))
+        local pc = prism.Visible and prismCenter() or restPos
+        local p = 1 - (1 - s1) ^ 3
+        window.Position = UDim2.new(
+            restPos.X.Scale + (pc.X.Scale - restPos.X.Scale) * (1 - p),
+            restPos.X.Offset + (pc.X.Offset - restPos.X.Offset) * (1 - p),
+            restPos.Y.Scale + (pc.Y.Scale - restPos.Y.Scale) * (1 - p),
+            restPos.Y.Offset + (pc.Y.Offset - restPos.Y.Offset) * (1 - p)
+        )
+        innerRoot.Visible = s > 0.34
+    end
+
+    function UI.open()
+        if isOpen then return end
+        isOpen, animSettled = true, false
+        window.Visible = true
+        applyWinAnim(animS)
+        tween(pScale, 0.09, { Scale = 0.85 })
+        task.delay(0.1, function() tween(pScale, 0.4, { Scale = 1 }, Enum.EasingStyle.Back) end)
+    end
+    function UI.close()
+        if not isOpen then return end
+        if searchBox:IsFocused() then searchBox:ReleaseFocus() end
+        isOpen, animSettled = false, false
+    end
+    function UI.toggle()
+        if isOpen then UI.close() else UI.open() end
+    end
+    btnClose.Activated:Connect(UI.close)
+
+    -- Prism drag + notch-safe magnetic edge snap + tap toggle
+    do
+        local dragging, moved, dIn, dStart, sPos = false, false, nil, nil, nil
+        prism.InputBegan:Connect(function(i)
+            if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+                dragging, moved, dIn, dStart, sPos = true, false, i, i.Position, prism.Position
+                tween(pScale, 0.08, { Scale = 0.9 })
+            end
+        end)
+        track(UserInputService.InputChanged:Connect(function(i)
+            if not dragging then return end
+            if not (i.UserInputType == Enum.UserInputType.MouseMovement or (i.UserInputType == Enum.UserInputType.Touch and i == dIn)) then return end
+            local d = i.Position - dStart
+            if d.Magnitude > 7 then moved = true end
+            if moved then prism.Position = UDim2.new(sPos.X.Scale, sPos.X.Offset + d.X, sPos.Y.Scale, sPos.Y.Offset + d.Y) end
+        end))
+        track(UserInputService.InputEnded:Connect(function(i)
+            if not (dragging and (i.UserInputType == Enum.UserInputType.MouseButton1 or i == dIn)) then return end
+            dragging = false
+            tween(pScale, 0.24, { Scale = 1 }, Enum.EasingStyle.Back)
+            if moved then
+                local gp = screenGui.AbsolutePosition
+                local vp = screenGui.AbsoluteSize
+                local cx = (prism.AbsolutePosition.X - gp.X) + PRISM_SZ * 0.5
+                local cy = math.clamp(prism.AbsolutePosition.Y - gp.Y, 12, math.max(12, vp.Y - PRISM_SZ - 12))
+                local snapX = (cx < vp.X * 0.5) and 12 or math.max(12, vp.X - PRISM_SZ - 12)
+                local target = UDim2.new(0, snapX, 0, cy)
+                tween(prism, 0.34, { Position = target }, Enum.EasingStyle.Back)
+                ENV.KZM_OBS_KEYPOS = { 0, snapX, 0, cy }
+            else
+                UI.toggle()
+            end
+        end))
+        prism.MouseEnter:Connect(function() if not IS_TOUCH_ONLY then tween(pScale, 0.16, { Scale = 1.1 }, Enum.EasingStyle.Back) end end)
+        prism.MouseLeave:Connect(function() tween(pScale, 0.16, { Scale = 1 }) end)
+    end
+
+    -- PC Toggle key only (Ctrl+K command palette completely removed)
+    track(UserInputService.InputBegan:Connect(function(i, gp)
+        if gp then return end
+        if i.KeyCode == TOGGLE_KEY then UI.toggle() end
+    end))
+
+    local cam = workspace.CurrentCamera
+    if cam then
+        track(cam:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+            if isOpen and animSettled then winScale.Scale = baseScale() end
+        end))
+    end
+
+    -- ── MAIN 60FPS PHYSICS & 3D PROJECTION LOOP ──────────────
+    local frames, fpsAcc, cdAcc = 0, 0, 0
+    UI.tasks.obsMain = function(dt, t)
+        if prism.Visible then
+            tickRing.Rotation = (t * 14) % 360
+            pStar.Rotation = (-t * 22) % 360
+            gemB.Rotation = 45 + math.sin(t * 0.9) * 8
+        end
+
+        local target = isOpen and 1 or 0
+        if not animSettled then
+            local k = isOpen and 145 or 240
+            local c = isOpen and 18 or 29
+            local n = math.max(1, math.ceil(dt / 0.008))
+            local h = dt / n
+            for _ = 1, n do
+                local a = k * (target - animS) - c * animV
+                animV = animV + a * h
+                animS = animS + animV * h
+            end
+            if not isOpen and animS < 0 then animS, animV = 0, 0 end
+            if math.abs(animS - target) < 0.004 and math.abs(animV) < 0.05 then
+                animS, animV, animSettled = target, 0, true
+                applyWinAnim(animS)
+                if not isOpen then window.Visible = false; innerRoot.Visible = false end
+            else
+                applyWinAnim(animS)
+            end
+        end
+
+        if not window.Visible then
+            for _, sh in ipairs(shadows) do sh.f.Visible = false end
+            return
+        end
+
+        local ap, as, gp = window.AbsolutePosition, window.AbsoluteSize, screenGui.AbsolutePosition
+        if shakeAmp > 0.1 then
+            local sx = math.sin(t * 68) * shakeAmp
+            local sy = math.cos(t * 54) * shakeAmp * 0.65
+            shakeAmp = shakeAmp * math.max(0, 1 - dt * 5.2)
+            innerRoot.Position = UDim2.new(0.5, sx, 0.5, sy)
+        elseif innerRoot.Position.X.Offset ~= 0 then
+            innerRoot.Position = UDim2.fromScale(0.5, 0.5)
+        end
+        local wcx, wcy = ap.X - gp.X + as.X * 0.5, ap.Y - gp.Y + as.Y * 0.5
+        local fade = math.clamp(animS / 0.25, 0, 1)
+        for _, sh in ipairs(shadows) do
+            sh.f.Visible = true
+            sh.f.Position = UDim2.fromOffset(wcx, wcy + sh.pad * 0.45)
+            sh.f.Size = UDim2.fromOffset(as.X + sh.pad * 2, as.Y + sh.pad * 2)
+            sh.f.BackgroundTransparency = 1 - sh.alpha * fade
+        end
+
+        -- Parallax & spotlight (smooth auto-sway on touch-only mobile instead of stuck GetMouseLocation)
+        local tx, ty
+        if IS_TOUCH_ONLY then
+            tx = 0.5 + math.sin(t * 0.35) * 0.22
+            ty = 0.45 + math.cos(t * 0.28) * 0.14
+        else
+            local mp = UserInputService:GetMouseLocation()
+            tx = math.clamp((mp.X - ap.X) / math.max(1, as.X), 0, 1)
+            ty = math.clamp((mp.Y - (ap.Y + insetY)) / math.max(1, as.Y), 0, 1)
+        end
+        mouseRelX = mouseRelX + (tx - mouseRelX) * math.min(1, dt * 7)
+        mouseRelY = mouseRelY + (ty - mouseRelY) * math.min(1, dt * 7)
+        cursorSpot.Position = UDim2.fromScale(mouseRelX, mouseRelY)
+        glow1.Position = UDim2.fromScale(0.18 + 0.08 * math.sin(t * 0.28), 0.72 + 0.06 * math.cos(t * 0.24))
+        glow2.Position = UDim2.fromScale(0.82 + 0.08 * math.cos(t * 0.22), 0.25 + 0.08 * math.sin(t * 0.30))
+        rimGrad.Rotation = (t * 24) % 360
+        brandGrad.Offset = Vector2.new(math.sin(t * 0.85) * 0.5, 0)
+        hSpark.Position = UDim2.new(((t * 0.18) % 1.3) - 0.15, 0, 0.5, 0)
+        skyPolaris.Rotation = math.sin(t * 1.4) * 12
+        -- Gentle Santa hat breathing wobble & drag inertia tilt
+        santaHat.Rotation = -11 + math.sin(t * 1.6) * 2.2 + math.clamp(winDragVelX * 0.28, -9, 9)
+
+        local pOff = (mouseRelX - 0.5) * -1
+        for layer = 1, 3 do
+            forestFrames[layer].Position = UDim2.new(-0.06, pOff * (layer * 7), 0, 0)
+        end
+
+        for _, st in ipairs(stars) do
+            st.f.BackgroundTransparency = 0.25 + 0.65 * (0.5 + 0.5 * math.sin(t * st.sp + st.ph))
+        end
+        if UI.auroraOn then
+            for i, ab in ipairs(auroraBands) do
+                ab.f.Position = UDim2.fromScale(ab.bx + 0.06 * math.sin(t * 0.28 + ab.ph), ab.by + 0.04 * math.cos(t * 0.22 + ab.ph))
+                ab.f.Rotation = -6 + i * 3 + math.sin(t * 0.35 + ab.ph) * 3.5
+                ab.f.BackgroundTransparency = 0.84 + 0.07 * math.sin(t * 0.7 + ab.ph)
+            end
+        end
+
+        -- Sculpted Santa sleigh + reindeer flight with pooled zero-lag stardust trail
+        if sleighState.cd > 0 then
+            sleighState.cd = sleighState.cd - dt
+            sleigh.Visible = false
+        else
+            sleigh.Visible = true
+            local speed = COMPACT and 56 or 78
+            sleighState.x = sleighState.x + dt * speed
+            local frac = math.clamp(sleighState.x / WIN_W, 0, 1)
+            local baseY = COMPACT and 42 or 52
+            local syArc = baseY - math.sin(frac * math.pi) * (COMPACT and 11 or 15)
+            sleigh.Position = UDim2.fromOffset(sleighState.x, syArc)
+            sleigh.Rotation = math.cos(frac * math.pi) * -4.2
+            updateSleighAnim(t)
+
+            sleighState.trailAcc = sleighState.trailAcc + dt
+            if sleighState.trailAcc >= 0.055 then
+                sleighState.trailAcc = 0
+                local slot = trailPool[sleighState.trailIdx]
+                sleighState.trailIdx = (sleighState.trailIdx % TRAIL_COUNT) + 1
+                slot.life = slot.maxLife
+                slot.x = sleighState.x + 8 * sleighScale
+                slot.y = syArc + 10 * sleighScale + (math.random() - 0.5) * 6
+                slot.vx = -14 - math.random() * 12
+                slot.vy = 2 + (math.random() - 0.5) * 8
+            end
+            if sleighState.x > WIN_W + 160 then
+                sleighState.x = -190
+                sleighState.cd = 6.5 + math.random() * 5
+            end
+        end
+        for _, slot in ipairs(trailPool) do
+            if slot.life > 0 then
+                slot.life = slot.life - dt
+                slot.x = slot.x + slot.vx * dt
+                slot.y = slot.y + slot.vy * dt
+                local alpha = math.clamp(slot.life / slot.maxLife, 0, 1)
+                slot.f.Position = UDim2.fromOffset(slot.x, slot.y)
+                slot.f.BackgroundTransparency = 1 - alpha * 0.72
+            else
+                slot.f.BackgroundTransparency = 1
+            end
+        end
+
+        -- Pendulum chandelier physics
+        for idx, pd in ipairs(pendulums) do
+            pd.vel = pd.vel + winDragVelX * 0.65
+            local a = -82 * pd.ang - 4.2 * pd.vel
+            pd.vel = pd.vel + a * dt
+            pd.ang = math.clamp(pd.ang + pd.vel * dt, -32, 32)
+            pd.pivot.Rotation = pd.ang + math.sin(t * 1.15 + idx) * 1.6
+        end
+        winDragVelX = winDragVelX * math.max(0, 1 - dt * 12)
+
+        -- Live snowfall
+        if UI.snowMode ~= "off" then
+            local mult = (UI.snowMode == "blizzard") and 3.0 or 1.0
+            local drift = (UI.snowMode == "blizzard") and 0.16 or 0.0
+            for _, p in ipairs(snowFlakes) do
+                p.y = p.y + p.vy * mult * dt
+                p.x = p.x + drift * dt
+                if p.y > 1.04 then p.y = -0.04; p.x = math.random() end
+                if p.x > 1.04 then p.x = -0.04 end
+                p.f.Position = UDim2.fromScale(p.x + math.sin(t * 0.85 + p.ph) * p.sway, p.y)
+                if p.big then
+                    p.f.Rotation = (p.f.Rotation + p.rotSpd * mult * dt) % 360
+                else
+                    p.f.BackgroundTransparency = 1 - p.base * (0.5 + 0.5 * math.sin(t * 1.8 + p.ph))
+                end
+            end
+        end
+
+        -- macOS dock magnification (desktop mouse only, clean resting scale on mobile touch)
+        local insideDock, relMouseDockX = false, 0
+        if not IS_TOUCH_ONLY then
+            local mp = UserInputService:GetMouseLocation()
+            local dAp = dock.AbsolutePosition
+            insideDock = mp.Y >= dAp.Y - 12 and mp.Y <= dAp.Y + dock.AbsoluteSize.Y + 12 and mp.X >= dAp.X and mp.X <= dAp.X + dock.AbsoluteSize.X
+            relMouseDockX = (mp.X - dAp.X) / math.max(0.1, winScale.Scale)
+        end
+        for _, de in ipairs(dockEntries) do
+            local tgtS, tgtY = 1, 0
+            if insideDock then
+                local dist = math.abs(relMouseDockX - de.cx)
+                local mag = math.exp(-(dist * dist) / (2 * 44 * 44))
+                tgtS = 1 + 0.28 * mag
+                tgtY = -5 * mag
+            end
+            de.curS = de.curS + (tgtS - de.curS) * math.min(1, dt * 14)
+            de.curY = de.curY + (tgtY - de.curY) * math.min(1, dt * 14)
+            de.scale.Scale = de.curS
+            de.tile.Position = UDim2.new(0.5, 0, 0.5, de.curY)
+        end
+        if UI.snowMode ~= "off" then
+            snowGlyph.Rotation = (t * (UI.snowMode == "blizzard" and 90 or 18)) % 360
+        end
+
+        if not COMPACT then
+            for i, vb in ipairs(vizBars) do
+                vb.Size = UDim2.fromOffset(2, 4 + 9 * (0.5 + 0.5 * math.sin(t * (2.6 + i * 0.28) + i * 0.7)))
+            end
+        end
+
+        -- Real-time 3D parametric model morphing & projection
+        if emptyLayer.Visible then
+            if not orbiting then
+                if UI.spinOn then rotY = rotY + dt * 0.52 end
+                rotY = rotY + velY
+                rotX = math.clamp(rotX + velX, -1.08, 1.08)
+                velY = velY * math.max(0, 1 - dt * 4.5)
+                velX = velX * math.max(0, 1 - dt * 4.5)
+            end
+            morphBurst = math.max(0, morphBurst - dt * 1.15)
+            local expand = 1 + morphBurst * 0.75
+            local cy, sy2 = math.cos(rotY), math.sin(rotY)
+            local cx, sx2 = math.cos(rotX), math.sin(rotX)
+            local cenX, cenY = WIN_W * 0.5, stageH * 0.39
+            local radius = COMPACT and 80 or 116
+            local fov = 3.1
+            local lerpK = math.min(1, dt * 7.2)
+            local cLerp = math.min(1, dt * 6.0)
+
+            for i = 1, NUM_PTS do
+                local s = ptState[i]
+                s.x = s.x + (s.tx - s.x) * lerpK
+                s.y = s.y + (s.ty - s.y) * lerpK
+                s.z = s.z + (s.tz - s.z) * lerpK
+                s.sz = s.sz + (s.tsz - s.sz) * lerpK
+                s.col = s.col:Lerp(s.tcol, cLerp)
+
+                local px, py, pz = s.x * expand, s.y * expand, s.z * expand
+                local x1 = px * cy - pz * sy2
+                local z1 = px * sy2 + pz * cy
+                local y2 = py * cx - z1 * sx2
+                local z2 = py * sx2 + z1 * cx
+
+                local persp = fov / math.max(0.85, fov + z2 + 1.1)
+                local scrX = cenX + x1 * radius * persp
+                local scrY = cenY - y2 * radius * persp
+                local depth = math.clamp(1 - (z2 + 1.15) / 2.3, 0, 1)
+                projX[i], projY[i], projD[i] = scrX, scrY, depth
+
+                local obj = ptObjs[i]
+                local dsz = s.sz * (0.62 + 0.68 * depth)
+                obj.f.Position = UDim2.fromOffset(scrX, scrY)
+                obj.f.Size = UDim2.fromOffset(dsz, dsz)
+                obj.f.BackgroundColor3 = s.col
+                obj.f.BackgroundTransparency = math.clamp(0.76 - 0.72 * depth, 0.02, 0.85)
+                obj.f.ZIndex = 10 + math.floor(depth * 11)
+                if obj.h then
+                    obj.h.BackgroundColor3 = s.col
+                    obj.h.BackgroundTransparency = s.hero and (0.68 + 0.2 * (1 - depth)) or 0.92
+                end
+            end
+
+            local modelEdges = (MODELS[currentTab] or MODELS.Main).edges
+            for i = 1, NUM_EDGES do
+                local eo = edgeObjs[i]
+                local ed = modelEdges[i]
+                if ed then
+                    local x1, y1, d1 = projX[ed.a], projY[ed.a], projD[ed.a]
+                    local x2, y2, d2 = projX[ed.b], projY[ed.b], projD[ed.b]
+                    local dx, dy = x2 - x1, y2 - y1
+                    eo.Visible = true
+                    eo.Position = UDim2.fromOffset((x1 + x2) * 0.5, (y1 + y2) * 0.5)
+                    eo.Size = UDim2.fromOffset(math.sqrt(dx * dx + dy * dy), 1)
+                    eo.Rotation = math.deg(math.atan2(dy, dx))
+                    eo.BackgroundColor3 = tagToColor(ed.tag, UI.theme)
+                    eo.BackgroundTransparency = math.clamp(0.90 - 0.56 * ((d1 + d2) * 0.5), 0.30, 0.95)
+                else
+                    eo.Visible = false
+                end
+            end
+        end
+
+        frames = frames + 1
+        fpsAcc = fpsAcc + dt
+        cdAcc = cdAcc + dt
+        if fpsAcc >= 0.5 then
+            local fps = math.floor(frames / fpsAcc + 0.5)
+            frames, fpsAcc = 0, 0
+            if not COMPACT then
+                local ping
+                pcall(function() ping = math.floor(Stats.Network.ServerStatsItem["Data Ping"]:GetValue() + 0.5) end)
+                perfLbl.Text = fps .. " fps" .. (ping and ("  •  " .. ping .. " ms") or "")
+            end
+        end
+        if cdAcc >= 30 then
+            cdAcc = 0
+            countLbl.Text = xmasCountdown()
+        end
+    end
+
+    -- ── STARTUP ──────────────────────────────────────────────
+    UI.switchTab("Main")
+    afterIntro(function()
+        if not UI.alive then return end
+        prism.Visible = true
+        tween(pScale, 0.55, { Scale = 1 }, Enum.EasingStyle.Back)
+        UI.open()
+        UI.notify("Winter Observatory", "Ready! Tap the prism icon anytime to hide/show.", UI.theme.gold, 3.8)
+    end)
+end
+
+return UI
